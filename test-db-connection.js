@@ -55,51 +55,9 @@ if (MYSQL_URL || DATABASE_URL?.startsWith('mysql://')) {
   }
 }
 
-// 2. Test PostgreSQL if configured
-if (DATABASE_URL && (DATABASE_URL.startsWith('postgres://') || DATABASE_URL.startsWith('postgresql://'))) {
-  console.log(`🔌 Testing PostgreSQL Connection: ${DATABASE_URL.replace(/:([^@:]+)@/, ':****@')} ...`);
-  try {
-    const pg = await import('pg');
-    const { Pool } = pg.default || pg;
-    const pool = new Pool({ connectionString: DATABASE_URL });
-    const client = await pool.connect();
-
-    console.log('✅ Successfully connected to PostgreSQL!');
-    const result = await client.query('SELECT NOW() as time, version() as version');
-    console.log(`⏰ Server time: ${result.rows[0].time}`);
-    console.log(`📦 PostgreSQL version: ${result.rows[0].version.split(',')[0]}\n`);
-
-    const tablesResult = await client.query(`
-      SELECT table_name 
-      FROM information_schema.tables 
-      WHERE table_schema = 'public' 
-      ORDER BY table_name
-    `);
-
-    console.log(`📊 Found ${tablesResult.rows.length} tables:`);
-    tablesResult.rows.slice(0, 10).forEach(row => console.log(`   - ${row.table_name}`));
-    if (tablesResult.rows.length > 10) {
-      console.log(`   ... and ${tablesResult.rows.length - 10} more tables`);
-    }
-    console.log('');
-
-    client.release();
-    await pool.end();
-    testedAny = true;
-  } catch (error) {
-    console.error(`❌ PostgreSQL Connection failed: ${error.message}\n`);
-  }
-}
-
 if (!testedAny) {
-  if (DATABASE_URL?.startsWith('file:')) {
-    console.log('ℹ️  Currently configured for local embedded PGlite/SQLite.');
-    console.log('   The application uses embedded storage with automatic schema migration.');
-  } else {
-    console.log('ℹ️  No external PostgreSQL or MySQL configured.');
-    console.log('   Set MYSQL_URL=mysql://root:password@127.0.0.1:3306/kanak_turnkey in .env for MySQL');
-    console.log('   Or DATABASE_URL=postgresql://... for PostgreSQL/Supabase');
-  }
+  console.log('ℹ️  No active MySQL connection could be verified.');
+  console.log('   Set MYSQL_URL=mysql://root:password@127.0.0.1:3306/Kanak_turnkey in .env for MySQL');
 }
 
 console.log('========================================================\n');

@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   db,
   projectsTable,
@@ -16,6 +16,8 @@ import {
   notificationsTable,
 } from "@workspace/db";
 import { num } from "../lib/transforms";
+import { getCurrentUser } from "../lib/session";
+import { isProjectVisibleToUser } from "./projects";
 
 const router: IRouter = Router();
 
@@ -28,80 +30,214 @@ const STAGES = [
   "finalization",
 ];
 
-router.get("/dashboard/summary", async (_req, res): Promise<void> => {
-  const [projectsCount] = await db
-    .select({ c: sql<number>`count(*)::int` })
-    .from(projectsTable);
-  const [leadsCount] = await db
-    .select({ c: sql<number>`count(*)::int` })
-    .from(leadsTable);
-  const [tasksCount] = await db
-    .select({ c: sql<number>`count(*)::int` })
-    .from(tasksTable);
-  const [vendorsCount] = await db
-    .select({ c: sql<number>`count(*)::int` })
-    .from(vendorsTable);
+router.get("/dashboard/summary", async (req, res): Promise<void> => {
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const tenantId = Number(me?.tenantId) || 1;
+  const role = me?.activeRole || "viewer";
+  const isAdmin = role === "admin" || role === "super_admin";
+  const isOrgWide = isAdmin || role === "sales_manager";
+  const canSeeFinancials = isAdmin || role === "accountant" || role.includes("project_manager");
+  const canSeeSales = isAdmin || role === "sales_manager";
 
-  const projectsByStatus = await db
-    .select({
-      status: projectsTable.status,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(projectsTable)
-    .groupBy(projectsTable.status);
+  // Determine project visibility for non-org-wide roles (e.g. project_manager, senior_project_manager, engineer, etc.)
+  let visibleProjectIds: number[] | null = null;
+  if (!isOrgWide && me) {
+    const allProjects = await db.select().from(projectsTable).where(eq(projectsTable.tenantId, tenantId));
+    const ids = allProjects
+      .filter((p) => isProjectVisibleToUser(p, me))
+      .map((p) => p.id);
+    visibleProjectIds = ids;
 
-  const tasksByStatus = await db
-    .select({
-      status: tasksTable.status,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(tasksTable)
-    .groupBy(tasksTable.status);
+    if (ids.length === 0) {
+      res.json({
+        totals: { projects: 0, leads: 0, tasks: 0, vendors: 0 },
+        projectsByStatus: [],
+        tasksByStatus: [],
+        financials: {
+          totalBudget: 0,
+          totalExpenses: 0,
+          totalInvoiced: 0,
+          totalPaid: 0,
+          overdueInvoices: 0,
+        },
+        procurement: {
+          activePos: 0,
+          pendingRequests: 0,
+          lowStockMaterials: 0,
+        },
+        leadFunnel: STAGES.map((s) => ({ stage: s, count: 0, value: 0 })),
+        leadsByStatus: [],
+      });
+      return;
+    }
+  }
 
-  const [budget] = await db
-    .select({ total: sql<string>`coalesce(sum(budgeted),0)::text` })
-    .from(budgetItemsTable);
-  const [expense] = await db
-    .select({ total: sql<string>`coalesce(sum(amount),0)::text` })
-    .from(expensesTable);
-  const [invoiced] = await db
-    .select({ total: sql<string>`coalesce(sum(amount),0)::text` })
-    .from(invoicesTable);
-  const [paid] = await db
-    .select({
-      total: sql<string>`coalesce(sum(amount) filter (where status = 'paid'),0)::text`,
-    })
-    .from(invoicesTable);
-  const [overdue] = await db
-    .select({
-      c: sql<number>`count(*) filter (where status = 'overdue')::int`,
-    })
-    .from(invoicesTable);
+  const [projectsCount] = visibleProjectIds
+    ? [{ c: visibleProjectIds.length }]
+    : await db.select({ c: sql<number>`CAST(COUNT(*) AS SIGNED)` }).from(projectsTable).where(eq(projectsTable.tenantId, tenantId));
 
-  const [activePos] = await db
-    .select({
-      c: sql<number>`count(*) filter (where status in ('issued','acknowledged','in_transit'))::int`,
-    })
-    .from(purchaseOrdersTable);
-  const [pendingReqs] = await db
-    .select({
-      c: sql<number>`count(*) filter (where status = 'pending')::int`,
-    })
-    .from(materialRequestsTable);
-  const [lowStock] = await db
-    .select({
-      c: sql<number>`count(*) filter (where quantity_on_hand < minimum_stock)::int`,
-    })
-    .from(materialsTable);
+  const [leadsCount] = canSeeSales
+    ? await db.select({ c: sql<number>`CAST(COUNT(*) AS SIGNED)` }).from(leadsTable).where(eq(leadsTable.tenantId, tenantId))
+    : [{ c: 0 }];
 
-  const leadFunnelRaw = await db
-    .select({
-      stage: leadsTable.stage,
-      count: sql<number>`count(*)::int`,
-      value: sql<string>`coalesce(sum(budget_estimate),0)::text`,
-    })
-    .from(leadsTable)
-    .groupBy(leadsTable.stage);
+  const [tasksCount] = visibleProjectIds
+    ? await db
+        .select({ c: sql<number>`CAST(COUNT(*) AS SIGNED)` })
+        .from(tasksTable)
+        .where(and(eq(tasksTable.tenantId, tenantId), inArray(tasksTable.projectId, visibleProjectIds)))
+    : await db.select({ c: sql<number>`CAST(COUNT(*) AS SIGNED)` }).from(tasksTable).where(eq(tasksTable.tenantId, tenantId));
+
+  const [vendorsCount] = isOrgWide
+    ? await db.select({ c: sql<number>`CAST(COUNT(*) AS SIGNED)` }).from(vendorsTable).where(eq(vendorsTable.tenantId, tenantId))
+    : [{ c: 0 }];
+
+  const projectsByStatus = visibleProjectIds
+    ? await db
+        .select({
+          status: projectsTable.status,
+          count: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+        })
+        .from(projectsTable)
+        .where(and(eq(projectsTable.tenantId, tenantId), inArray(projectsTable.id, visibleProjectIds)))
+        .groupBy(projectsTable.status)
+    : await db
+        .select({
+          status: projectsTable.status,
+          count: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+        })
+        .from(projectsTable)
+        .where(eq(projectsTable.tenantId, tenantId))
+        .groupBy(projectsTable.status);
+
+  const tasksByStatus = visibleProjectIds
+    ? await db
+        .select({
+          status: tasksTable.status,
+          count: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+        })
+        .from(tasksTable)
+        .where(and(eq(tasksTable.tenantId, tenantId), inArray(tasksTable.projectId, visibleProjectIds)))
+        .groupBy(tasksTable.status)
+    : await db
+        .select({
+          status: tasksTable.status,
+          count: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+        })
+        .from(tasksTable)
+        .where(eq(tasksTable.tenantId, tenantId))
+        .groupBy(tasksTable.status);
+
+  const [budget] = visibleProjectIds
+    ? await db
+        .select({ total: sql<string>`CAST(COALESCE(SUM(budgeted), 0) AS CHAR)` })
+        .from(budgetItemsTable)
+        .where(and(eq(budgetItemsTable.tenantId, tenantId), inArray(budgetItemsTable.projectId, visibleProjectIds)))
+    : await db
+        .select({ total: sql<string>`CAST(COALESCE(SUM(budgeted), 0) AS CHAR)` })
+        .from(budgetItemsTable)
+        .where(eq(budgetItemsTable.tenantId, tenantId));
+
+  const [expense] = visibleProjectIds
+    ? await db
+        .select({ total: sql<string>`CAST(COALESCE(SUM(CASE WHEN status != 'rejected' THEN amount ELSE 0 END), 0) AS CHAR)` })
+        .from(expensesTable)
+        .where(and(eq(expensesTable.tenantId, tenantId), inArray(expensesTable.projectId, visibleProjectIds)))
+    : await db
+        .select({ total: sql<string>`CAST(COALESCE(SUM(CASE WHEN status != 'rejected' THEN amount ELSE 0 END), 0) AS CHAR)` })
+        .from(expensesTable)
+        .where(eq(expensesTable.tenantId, tenantId));
+
+  const [invoiced] = visibleProjectIds
+    ? await db
+        .select({ total: sql<string>`CAST(COALESCE(SUM(amount), 0) AS CHAR)` })
+        .from(invoicesTable)
+        .where(and(eq(invoicesTable.tenantId, tenantId), inArray(invoicesTable.projectId, visibleProjectIds)))
+    : await db
+        .select({ total: sql<string>`CAST(COALESCE(SUM(amount), 0) AS CHAR)` })
+        .from(invoicesTable)
+        .where(eq(invoicesTable.tenantId, tenantId));
+
+  const [paid] = visibleProjectIds
+    ? await db
+        .select({
+          total: sql<string>`CAST(COALESCE(SUM(CASE WHEN status IN ('paid', 'reconciled', 'closed') THEN COALESCE(net_received_amount, amount) ELSE 0 END), 0) AS CHAR)`,
+        })
+        .from(invoicesTable)
+        .where(and(eq(invoicesTable.tenantId, tenantId), inArray(invoicesTable.projectId, visibleProjectIds)))
+    : await db
+        .select({
+          total: sql<string>`CAST(COALESCE(SUM(CASE WHEN status IN ('paid', 'reconciled', 'closed') THEN COALESCE(net_received_amount, amount) ELSE 0 END), 0) AS CHAR)`,
+        })
+        .from(invoicesTable)
+        .where(eq(invoicesTable.tenantId, tenantId));
+
+  const [overdue] = visibleProjectIds
+    ? await db
+        .select({
+          c: sql<number>`CAST(COALESCE(SUM(CASE WHEN status = 'overdue' THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+        })
+        .from(invoicesTable)
+        .where(and(eq(invoicesTable.tenantId, tenantId), inArray(invoicesTable.projectId, visibleProjectIds)))
+    : await db
+        .select({
+          c: sql<number>`CAST(COALESCE(SUM(CASE WHEN status = 'overdue' THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+        })
+        .from(invoicesTable)
+        .where(eq(invoicesTable.tenantId, tenantId));
+
+  const [activePos] = visibleProjectIds
+    ? await db
+        .select({
+          c: sql<number>`CAST(COALESCE(SUM(CASE WHEN status IN ('issued', 'acknowledged', 'in_transit') THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+        })
+        .from(purchaseOrdersTable)
+        .where(and(eq(purchaseOrdersTable.tenantId, tenantId), inArray(purchaseOrdersTable.projectId, visibleProjectIds)))
+    : await db
+        .select({
+          c: sql<number>`CAST(COALESCE(SUM(CASE WHEN status IN ('issued', 'acknowledged', 'in_transit') THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+        })
+        .from(purchaseOrdersTable)
+        .where(eq(purchaseOrdersTable.tenantId, tenantId));
+
+  const [pendingReqs] = visibleProjectIds
+    ? await db
+        .select({
+          c: sql<number>`CAST(COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+        })
+        .from(materialRequestsTable)
+        .where(and(eq(materialRequestsTable.tenantId, tenantId), inArray(materialRequestsTable.projectId, visibleProjectIds)))
+    : await db
+        .select({
+          c: sql<number>`CAST(COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+        })
+        .from(materialRequestsTable)
+        .where(eq(materialRequestsTable.tenantId, tenantId));
+
+  const [lowStock] = visibleProjectIds
+    ? await db
+        .select({
+          c: sql<number>`CAST(COALESCE(SUM(CASE WHEN quantity_on_hand < minimum_stock THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+        })
+        .from(materialsTable)
+        .where(and(eq(materialsTable.tenantId, tenantId), inArray(materialsTable.projectId, visibleProjectIds)))
+    : await db
+        .select({
+          c: sql<number>`CAST(COALESCE(SUM(CASE WHEN quantity_on_hand < minimum_stock THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+        })
+        .from(materialsTable)
+        .where(eq(materialsTable.tenantId, tenantId));
+
+  const leadFunnelRaw = canSeeSales
+    ? await db
+        .select({
+          stage: leadsTable.stage,
+          count: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+          value: sql<string>`CAST(COALESCE(SUM(budget_estimate), 0) AS CHAR)`,
+        })
+        .from(leadsTable)
+        .where(eq(leadsTable.tenantId, tenantId))
+        .groupBy(leadsTable.stage)
+    : [];
   const stageMap = new Map<string, { count: number; value: number }>(
     leadFunnelRaw.map((r) => [
       r.stage,
@@ -114,14 +250,17 @@ router.get("/dashboard/summary", async (_req, res): Promise<void> => {
     value: stageMap.get(s)?.value ?? 0,
   }));
 
-  const leadsByStatusRaw = await db
-    .select({
-      status: leadsTable.status,
-      count: sql<number>`count(*)::int`,
-      value: sql<string>`coalesce(sum(budget_estimate),0)::text`,
-    })
-    .from(leadsTable)
-    .groupBy(leadsTable.status);
+  const leadsByStatusRaw = canSeeSales
+    ? await db
+        .select({
+          status: leadsTable.status,
+          count: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+          value: sql<string>`CAST(COALESCE(SUM(budget_estimate), 0) AS CHAR)`,
+        })
+        .from(leadsTable)
+        .where(eq(leadsTable.tenantId, tenantId))
+        .groupBy(leadsTable.status)
+    : [];
   const leadsByStatus = leadsByStatusRaw.map((r) => ({
     status: r.status,
     count: r.count,
@@ -137,34 +276,65 @@ router.get("/dashboard/summary", async (_req, res): Promise<void> => {
     },
     projectsByStatus,
     tasksByStatus,
-    financials: {
-      totalBudget: num(budget?.total) ?? 0,
-      totalExpenses: num(expense?.total) ?? 0,
-      totalInvoiced: num(invoiced?.total) ?? 0,
-      totalPaid: num(paid?.total) ?? 0,
-      overdueInvoices: overdue?.c ?? 0,
-    },
+    financials: canSeeFinancials
+      ? {
+          totalBudget: num(budget?.total) ?? 0,
+          totalExpenses: num(expense?.total) ?? 0,
+          totalInvoiced: num(invoiced?.total) ?? 0,
+          totalPaid: num(paid?.total) ?? 0,
+          overdueInvoices: overdue?.c ?? 0,
+        }
+      : {
+          totalBudget: 0,
+          totalExpenses: 0,
+          totalInvoiced: 0,
+          totalPaid: 0,
+          overdueInvoices: 0,
+        },
     procurement: {
       activePos: activePos?.c ?? 0,
       pendingRequests: pendingReqs?.c ?? 0,
       lowStockMaterials: lowStock?.c ?? 0,
     },
-    leadFunnel,
-    leadsByStatus,
+    leadFunnel: canSeeSales
+      ? leadFunnel
+      : leadFunnel.map((lf) => ({ ...lf, value: 0 })),
+    leadsByStatus: canSeeSales
+      ? leadsByStatus
+      : leadsByStatus.map((ls) => ({ ...ls, value: 0 })),
   });
 });
 
-router.get("/dashboard/activity", async (_req, res): Promise<void> => {
-  const acts = await db
-    .select()
-    .from(leadActivitiesTable)
-    .orderBy(sql`created_at desc`)
-    .limit(10);
-  const notifs = await db
-    .select()
-    .from(notificationsTable)
-    .orderBy(sql`created_at desc`)
-    .limit(10);
+router.get("/dashboard/activity", async (req, res): Promise<void> => {
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const tenantId = Number(me?.tenantId) || 1;
+  const role = me?.activeRole || "viewer";
+  const isAdmin = role === "admin";
+  const canSeeSales = isAdmin || role === "sales_manager";
+
+  const acts = canSeeSales
+    ? await db
+        .select()
+        .from(leadActivitiesTable)
+        .where(eq(leadActivitiesTable.tenantId, tenantId))
+        .orderBy(sql`created_at desc`)
+        .limit(10)
+    : [];
+  const notifs = isAdmin
+    ? await db
+        .select()
+        .from(notificationsTable)
+        .where(eq(notificationsTable.tenantId, tenantId))
+        .orderBy(sql`created_at desc`)
+        .limit(10)
+    : me
+      ? await db
+          .select()
+          .from(notificationsTable)
+          .where(and(eq(notificationsTable.tenantId, tenantId), eq(notificationsTable.userId, me.id)))
+          .orderBy(sql`created_at desc`)
+          .limit(10)
+      : [];
   const items = [
     ...acts.map((a) => ({
       id: a.id,

@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, sql, asc, desc } from "drizzle-orm";
+import { and, eq, sql, asc, desc, inArray } from "drizzle-orm";
 import {
   db,
   leadsTable,
@@ -16,11 +16,55 @@ import {
   budgetItemsTable,
   notificationsTable,
   auditLogsTable,
+  tenantsTable,
 } from "@workspace/db";
 import { numKeys, num } from "../lib/transforms";
 import { getCurrentUser } from "../lib/session";
+import { gateInProduction, requireRole, resolveRequestUser } from "../lib/auth-middleware";
+import { emitWorkflowEvent } from "../lib/workflow-events";
+import { deleteReturning, insertReturning, updateReturning } from "../lib/db-helpers";
+import { parsePositiveIntId, toDateOnlyOrNull } from "../lib/request-helpers";
+import { getDomainMasterData } from "../lib/domain-master-data";
 
 const router: IRouter = Router();
+
+const PRECON_ROLES = new Set(["admin", "sales_manager", "project_manager", "engineer"]);
+const LEAD_WRITE_ROLES = new Set(["admin", "sales_manager", "project_manager"]);
+
+router.use(["/leads", "/site-visits", "/drawings", "/boqs", "/boq-items", "/negotiations"], async (req, res, next) => {
+  try {
+    const me = await resolveRequestUser(req);
+    const role = me?.activeRole || "viewer";
+    if (!PRECON_ROLES.has(role) && !me.roles?.some((r) => PRECON_ROLES.has(r))) {
+      res.status(403).json({ error: "Access denied. Pre-construction module requires admin, sales manager, PM, or engineer role." });
+      return;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
+async function ensureLeadAccess(req: any, res: any, leadId: number): Promise<boolean> {
+  const me = await resolveRequestUser(req);
+  const tenantId = Number(me?.tenantId) || 1;
+  const role = me?.activeRole || "viewer";
+  const [lead] = await db.select().from(leadsTable).where(eq(leadsTable.id, leadId)).limit(1);
+  if (!lead) {
+    res.status(404).json({ error: "Lead not found" });
+    return false;
+  }
+  if (Number(lead.tenantId) !== tenantId) {
+    res.status(403).json({ error: "Cross-tenant access denied for Lead." });
+    return false;
+  }
+  if (role === "admin" || role === "super_admin" || role === "sales_manager" || role === "project_manager") return true;
+  if (lead.ownerId !== me.id) {
+    res.status(403).json({ error: "Access denied. You do not own this lead." });
+    return false;
+  }
+  return true;
+}
 
 const NUMERIC_LEAD = ["budgetEstimate"] as const;
 const NUMERIC_BOQ = ["subtotal", "taxTotal", "marginTotal", "grandTotal"] as const;
@@ -39,13 +83,16 @@ const formatBoqItem = (i: Record<string, unknown>) =>
   numKeys(i, [...NUMERIC_BOQ_ITEM]);
 const formatNeg = (n: Record<string, unknown>) => numKeys(n, [...NUMERIC_NEG]);
 
-const genLeadNumber = async (): Promise<string> => {
+const genLeadNumber = async (tenantId: number): Promise<string> => {
   const today = new Date();
   const ymd = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, "0")}${String(today.getDate()).padStart(2, "0")}`;
-  const [{ c }] = await db
-    .select({ c: sql<number>`count(*)::int` })
-    .from(leadsTable);
-  const seq = String((c ?? 0) + 1).padStart(4, "0");
+  const [latest] = await db
+    .select({ id: leadsTable.id })
+    .from(leadsTable)
+    .where(eq(leadsTable.tenantId, tenantId))
+    .orderBy(desc(leadsTable.id))
+    .limit(1);
+  const seq = String((latest?.id ?? 0) + 1).padStart(4, "0");
   return `LD-${ymd}-${seq}`;
 };
 
@@ -81,42 +128,88 @@ const recomputeBoq = async (boqId: number) => {
     .where(eq(boqsTable.id, boqId));
 };
 
-router.get("/leads", async (_req, res): Promise<void> => {
-  const rows = await db
+router.get("/leads", async (req, res): Promise<void> => {
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const role = me?.activeRole || "viewer";
+  const canSeeAllLeads = role === "admin" || role === "super_admin" || role === "sales_manager" || role === "project_manager";
+
+  const baseQuery = db
     .select({
       l: leadsTable,
       ownerName: usersTable.name,
     })
     .from(leadsTable)
-    .leftJoin(usersTable, eq(usersTable.id, leadsTable.ownerId))
-    .orderBy(desc(leadsTable.createdAt));
+    .leftJoin(usersTable, eq(usersTable.id, leadsTable.ownerId));
+
+  const rows = canSeeAllLeads
+    ? await baseQuery.where(eq(leadsTable.tenantId, Number(me?.tenantId) || 1)).orderBy(desc(leadsTable.createdAt))
+    : await baseQuery.where(and(eq(leadsTable.tenantId, Number(me?.tenantId) || 1), eq(leadsTable.ownerId, me.id))).orderBy(desc(leadsTable.createdAt));
   res.json(rows.map((r) => ({ ...formatLead(r.l), ownerName: r.ownerName })));
 });
 
-router.get("/leads/summary", async (_req, res): Promise<void> => {
-  const [totals] = await db
-    .select({
-      total: sql<number>`count(*)::int`,
-      qualified: sql<number>`count(*) filter (where status = 'qualified')::int`,
-      won: sql<number>`count(*) filter (where status = 'won')::int`,
-      pipeline: sql<string>`coalesce(sum(budget_estimate) filter (where status not in ('lost','won')),0)::text`,
-    })
-    .from(leadsTable);
-  const byStage = await db
-    .select({
-      stage: leadsTable.stage,
-      count: sql<number>`count(*)::int`,
-      value: sql<string>`coalesce(sum(budget_estimate),0)::text`,
-    })
-    .from(leadsTable)
-    .groupBy(leadsTable.stage);
-  const byStatus = await db
-    .select({
-      status: leadsTable.status,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(leadsTable)
-    .groupBy(leadsTable.status);
+router.get("/leads/summary", async (req, res): Promise<void> => {
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const tenantId = Number(me?.tenantId) || 1;
+  const role = me?.activeRole || "viewer";
+  const canSeeAllLeads = role === "admin" || role === "super_admin" || role === "sales_manager" || role === "project_manager";
+
+  const [totals] = canSeeAllLeads
+    ? await db
+        .select({
+          total: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+          qualified: sql<number>`CAST(COALESCE(SUM(CASE WHEN status = 'qualified' THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+          won: sql<number>`CAST(COALESCE(SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+          pipeline: sql<string>`CAST(COALESCE(SUM(CASE WHEN status NOT IN ('lost', 'won') THEN budget_estimate ELSE 0 END), 0) AS CHAR)`,
+        })
+        .from(leadsTable)
+        .where(eq(leadsTable.tenantId, tenantId))
+    : await db
+        .select({
+          total: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+          qualified: sql<number>`CAST(COALESCE(SUM(CASE WHEN status = 'qualified' THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+          won: sql<number>`CAST(COALESCE(SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END), 0) AS SIGNED)`,
+          pipeline: sql<string>`CAST(COALESCE(SUM(CASE WHEN status NOT IN ('lost', 'won') THEN budget_estimate ELSE 0 END), 0) AS CHAR)`,
+        })
+        .from(leadsTable)
+        .where(and(eq(leadsTable.tenantId, tenantId), eq(leadsTable.ownerId, me.id)));
+
+  const byStage = canSeeAllLeads
+    ? await db
+        .select({
+          stage: leadsTable.stage,
+          count: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+          value: sql<string>`CAST(COALESCE(SUM(budget_estimate), 0) AS CHAR)`,
+        })
+        .from(leadsTable)
+        .where(eq(leadsTable.tenantId, tenantId))
+        .groupBy(leadsTable.stage)
+    : await db
+        .select({
+          stage: leadsTable.stage,
+          count: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+          value: sql<string>`CAST(COALESCE(SUM(budget_estimate), 0) AS CHAR)`,
+        })
+        .from(leadsTable)
+        .where(and(eq(leadsTable.tenantId, tenantId), eq(leadsTable.ownerId, me.id)))
+        .groupBy(leadsTable.stage);
+
+  const byStatus = canSeeAllLeads
+    ? await db
+        .select({
+          status: leadsTable.status,
+          count: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+        })
+        .from(leadsTable)
+        .where(eq(leadsTable.tenantId, tenantId))
+        .groupBy(leadsTable.status)
+    : await db
+        .select({
+          status: leadsTable.status,
+          count: sql<number>`CAST(COUNT(*) AS SIGNED)`,
+        })
+        .from(leadsTable)
+        .where(and(eq(leadsTable.tenantId, tenantId), eq(leadsTable.ownerId, me.id)))
+        .groupBy(leadsTable.status);
   res.json({
     totalLeads: totals?.total ?? 0,
     pipelineValue: num(totals?.pipeline) ?? 0,
@@ -134,6 +227,8 @@ router.get("/leads/summary", async (_req, res): Promise<void> => {
 
 router.get("/leads/:id", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid lead id" }); return; }
+  if (!(await ensureLeadAccess(req, res, id))) return;
   const [row] = await db
     .select({ l: leadsTable, ownerName: usersTable.name })
     .from(leadsTable)
@@ -188,11 +283,11 @@ router.post("/leads", async (req, res): Promise<void> => {
     res.status(400).json({ error: "customerName required" });
     return;
   }
-  const me = await getCurrentUser();
-  const leadNumber = await genLeadNumber();
-  const [lead] = await db
-    .insert(leadsTable)
-    .values({
+  const me = await resolveRequestUser(req);
+  const tenantId = Number(me.tenantId) || 1;
+  const leadNumber = await genLeadNumber(tenantId);
+  const [lead] = await insertReturning(db, leadsTable, {
+      tenantId,
       leadNumber,
       customerName: body.customerName,
       company: body.company ?? null,
@@ -207,25 +302,22 @@ router.post("/leads", async (req, res): Promise<void> => {
       stage: body.stage ?? "lead_creation",
       priority: body.priority ?? "medium",
       ownerId: body.ownerId ?? me.id,
-      expectedClosureDate: body.expectedClosureDate ?? null,
+      expectedClosureDate: toDateOnlyOrNull(body.expectedClosureDate),
       notes: body.notes ?? null,
-    })
-    .returning();
+    });
   res.status(201).json(formatLead(lead!));
 });
 
 router.patch("/leads/:id/stage", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid lead id" }); return; }
+  if (!(await ensureLeadAccess(req, res, id))) return;
   const { stage, notes } = req.body ?? {};
   if (!stage) {
     res.status(400).json({ error: "stage is required" });
     return;
   }
-  const [lead] = await db
-    .update(leadsTable)
-    .set({ stage, ...(notes ? { notes } : {}) })
-    .where(eq(leadsTable.id, id))
-    .returning();
+  const [lead] = await updateReturning(db, leadsTable, eq(leadsTable.id, id), { stage, ...(notes ? { notes } : {}) });
   if (!lead) {
     res.status(404).json({ error: "Lead not found" });
     return;
@@ -235,6 +327,8 @@ router.patch("/leads/:id/stage", async (req, res): Promise<void> => {
 
 router.patch("/leads/:id", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid lead id" }); return; }
+  if (!(await ensureLeadAccess(req, res, id))) return;
   const body = req.body ?? {};
   const update: Record<string, unknown> = {};
   for (const k of [
@@ -253,17 +347,21 @@ router.patch("/leads/:id", async (req, res): Promise<void> => {
     "wonProjectId",
     "notes",
   ]) {
-    if (body[k] !== undefined) update[k] = body[k];
+    if (body[k] !== undefined) {
+      update[k] = k === "expectedClosureDate" ? toDateOnlyOrNull(body[k]) : body[k];
+    }
   }
   if (body.budgetEstimate !== undefined) {
     update.budgetEstimate =
       body.budgetEstimate == null ? null : String(body.budgetEstimate);
   }
-  const [lead] = await db
-    .update(leadsTable)
-    .set(update)
-    .where(eq(leadsTable.id, id))
-    .returning();
+  if (Object.keys(update).length === 0) {
+    const [existing] = await db.select().from(leadsTable).where(eq(leadsTable.id, id)).limit(1);
+    if (!existing) { res.status(404).json({ error: "Lead not found" }); return; }
+    res.json(formatLead(existing));
+    return;
+  }
+  const [lead] = await updateReturning(db, leadsTable, eq(leadsTable.id, id), update);
   if (!lead) {
     res.status(404).json({ error: "Lead not found" });
     return;
@@ -273,12 +371,33 @@ router.patch("/leads/:id", async (req, res): Promise<void> => {
 
 router.delete("/leads/:id", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
-  await db.delete(leadsTable).where(eq(leadsTable.id, id));
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid lead id" }); return; }
+  const me = await resolveRequestUser(req);
+  if (!LEAD_WRITE_ROLES.has(me.activeRole)) {
+    res.status(403).json({ error: "Access denied. Only admin, sales manager, or PM can delete leads." });
+    return;
+  }
+  if (!(await ensureLeadAccess(req, res, id))) return;
+  await db.transaction(async (tx) => {
+    const boqs = await tx.select({ id: boqsTable.id }).from(boqsTable).where(eq(boqsTable.leadId, id));
+    const boqIds = boqs.map((b) => b.id);
+    if (boqIds.length > 0) {
+      await tx.delete(boqItemsTable).where(inArray(boqItemsTable.boqId, boqIds));
+    }
+    await tx.delete(boqsTable).where(eq(boqsTable.leadId, id));
+    await tx.delete(negotiationsTable).where(eq(negotiationsTable.leadId, id));
+    await tx.delete(drawingsTable).where(eq(drawingsTable.leadId, id));
+    await tx.delete(siteVisitsTable).where(eq(siteVisitsTable.leadId, id));
+    await tx.delete(leadActivitiesTable).where(eq(leadActivitiesTable.leadId, id));
+    await tx.delete(leadsTable).where(eq(leadsTable.id, id));
+  });
   res.sendStatus(204);
 });
 
 router.get("/leads/:leadId/activities", async (req, res): Promise<void> => {
-  const leadId = parseInt(req.params.leadId as string, 10);
+  const leadId = parsePositiveIntId(req.params.leadId);
+  if (!leadId) { res.status(400).json({ error: "Invalid leadId" }); return; }
+  if (!(await ensureLeadAccess(req, res, leadId))) return;
   const rows = await db
     .select({ a: leadActivitiesTable, u: usersTable.name })
     .from(leadActivitiesTable)
@@ -289,23 +408,26 @@ router.get("/leads/:leadId/activities", async (req, res): Promise<void> => {
 });
 
 router.post("/leads/:leadId/activities", async (req, res): Promise<void> => {
-  const leadId = parseInt(req.params.leadId as string, 10);
-  const me = await getCurrentUser();
-  const [act] = await db
-    .insert(leadActivitiesTable)
-    .values({
+  const leadId = parsePositiveIntId(req.params.leadId);
+  if (!leadId) { res.status(400).json({ error: "Invalid leadId" }); return; }
+  if (!(await ensureLeadAccess(req, res, leadId))) return;
+  const me = await resolveRequestUser(req);
+  const tenantId = Number(me.tenantId) || 1;
+  const [act] = await insertReturning(db, leadActivitiesTable, {
+      tenantId,
       leadId,
       activityType: req.body?.activityType ?? "note",
       title: req.body?.title ?? "",
       description: req.body?.description ?? null,
       createdById: me.id,
-    })
-    .returning();
+    });
   res.status(201).json({ ...act, createdByName: me.name });
 });
 
 router.get("/leads/:leadId/site-visits", async (req, res): Promise<void> => {
-  const leadId = parseInt(req.params.leadId as string, 10);
+  const leadId = parsePositiveIntId(req.params.leadId);
+  if (!leadId) { res.status(400).json({ error: "Invalid leadId" }); return; }
+  if (!(await ensureLeadAccess(req, res, leadId))) return;
   const rows = await db
     .select({ s: siteVisitsTable, e: usersTable.name })
     .from(siteVisitsTable)
@@ -316,28 +438,38 @@ router.get("/leads/:leadId/site-visits", async (req, res): Promise<void> => {
 });
 
 router.post("/leads/:leadId/site-visits", async (req, res): Promise<void> => {
-  const leadId = parseInt(req.params.leadId as string, 10);
+  const leadId = parsePositiveIntId(req.params.leadId);
+  if (!leadId) { res.status(400).json({ error: "Invalid leadId" }); return; }
+  if (!(await ensureLeadAccess(req, res, leadId))) return;
+  const me = await resolveRequestUser(req);
+  const tenantId = Number(me.tenantId) || 1;
   const b = req.body ?? {};
-  const [v] = await db
-    .insert(siteVisitsTable)
-    .values({
+  const photoTags = Array.isArray(b.photos) && b.photos.length > 0
+    ? "\n" + b.photos.filter(Boolean).map((u: string, i: number) => `[PHOTO_${i + 1}: ${u}]`).join("\n")
+    : "";
+  const observations = `${b.observations ?? ""}${photoTags}`.trim() || null;
+  const [v] = await insertReturning(db, siteVisitsTable, {
+      tenantId,
       leadId,
-      visitDate: b.visitDate,
+      visitDate: toDateOnlyOrNull(b.visitDate) || new Date().toISOString().slice(0, 10),
       visitTime: b.visitTime ?? null,
       engineerId: b.engineerId ?? null,
       siteAddress: b.siteAddress ?? null,
       latitude: b.latitude ?? null,
       longitude: b.longitude ?? null,
       measurements: b.measurements ?? null,
-      observations: b.observations ?? null,
+      observations,
       status: b.status ?? "pending",
-    })
-    .returning();
+    });
   res.status(201).json(v);
 });
 
 router.patch("/site-visits/:id", async (req, res): Promise<void> => {
-  const id = parseInt(req.params.id as string, 10);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid site visit id" }); return; }
+  const [svExisting] = await db.select().from(siteVisitsTable).where(eq(siteVisitsTable.id, id)).limit(1);
+  if (!svExisting) { res.status(404).json({ error: "Not found" }); return; }
+  if (!(await ensureLeadAccess(req, res, svExisting.leadId))) return;
   const b = req.body ?? {};
   const update: Record<string, unknown> = {};
   for (const k of [
@@ -351,13 +483,15 @@ router.patch("/site-visits/:id", async (req, res): Promise<void> => {
     "observations",
     "status",
   ]) {
-    if (b[k] !== undefined) update[k] = b[k];
+    if (b[k] !== undefined) {
+      update[k] = k === "visitDate" ? (toDateOnlyOrNull(b[k]) || svExisting.visitDate) : b[k];
+    }
   }
-  const [v] = await db
-    .update(siteVisitsTable)
-    .set(update)
-    .where(eq(siteVisitsTable.id, id))
-    .returning();
+  if (Object.keys(update).length === 0) {
+    res.json(svExisting);
+    return;
+  }
+  const [v] = await updateReturning(db, siteVisitsTable, eq(siteVisitsTable.id, id), update);
   if (!v) {
     res.status(404).json({ error: "Not found" });
     return;
@@ -366,7 +500,9 @@ router.patch("/site-visits/:id", async (req, res): Promise<void> => {
 });
 
 router.get("/leads/:leadId/drawings", async (req, res): Promise<void> => {
-  const leadId = parseInt(req.params.leadId as string, 10);
+  const leadId = parsePositiveIntId(req.params.leadId);
+  if (!leadId) { res.status(400).json({ error: "Invalid leadId" }); return; }
+  if (!(await ensureLeadAccess(req, res, leadId))) return;
   const rows = await db
     .select({ d: drawingsTable, u: usersTable.name })
     .from(drawingsTable)
@@ -377,12 +513,14 @@ router.get("/leads/:leadId/drawings", async (req, res): Promise<void> => {
 });
 
 router.post("/leads/:leadId/drawings", async (req, res): Promise<void> => {
-  const leadId = parseInt(req.params.leadId as string, 10);
-  const me = await getCurrentUser();
+  const leadId = parsePositiveIntId(req.params.leadId);
+  if (!leadId) { res.status(400).json({ error: "Invalid leadId" }); return; }
+  if (!(await ensureLeadAccess(req, res, leadId))) return;
+  const me = await resolveRequestUser(req);
+  const tenantId = Number(me.tenantId) || 1;
   const b = req.body ?? {};
-  const [d] = await db
-    .insert(drawingsTable)
-    .values({
+  const [d] = await insertReturning(db, drawingsTable, {
+      tenantId,
       leadId,
       fileName: b.fileName,
       fileType: b.fileType ?? null,
@@ -390,23 +528,34 @@ router.post("/leads/:leadId/drawings", async (req, res): Promise<void> => {
       fileUrl: b.fileUrl ?? null,
       version: b.version ?? 1,
       uploadedById: me.id,
-    })
-    .returning();
+    });
   res.status(201).json({ ...d, uploadedByName: me.name });
 });
 
 router.patch("/drawings/:id", async (req, res): Promise<void> => {
-  const id = parseInt(req.params.id as string, 10);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid drawing id" }); return; }
+  const [drwExisting] = await db.select().from(drawingsTable).where(eq(drawingsTable.id, id)).limit(1);
+  if (!drwExisting) { res.status(404).json({ error: "Not found" }); return; }
+  if (!(await ensureLeadAccess(req, res, drwExisting.leadId))) return;
+  const me = await resolveRequestUser(req);
   const b = req.body ?? {};
   const update: Record<string, unknown> = {};
-  if (b.status !== undefined) update.status = b.status;
-  if (b.reviewerComments !== undefined)
+  if (b.status !== undefined) {
+    update.status = b.status;
+    if (["approved", "revision_requested", "rejected"].includes(b.status)) {
+      update.reviewedById = me.id;
+    }
+  }
+  if (b.reviewerComments !== undefined) {
     update.reviewerComments = b.reviewerComments;
-  const [d] = await db
-    .update(drawingsTable)
-    .set(update)
-    .where(eq(drawingsTable.id, id))
-    .returning();
+    update.reviewedById = me.id;
+  }
+  if (Object.keys(update).length === 0) {
+    res.json(drwExisting);
+    return;
+  }
+  const [d] = await updateReturning(db, drawingsTable, eq(drawingsTable.id, id), update);
   if (!d) {
     res.status(404).json({ error: "Not found" });
     return;
@@ -416,6 +565,7 @@ router.patch("/drawings/:id", async (req, res): Promise<void> => {
 
 router.get("/leads/:leadId/boqs", async (req, res): Promise<void> => {
   const leadId = parseInt(req.params.leadId as string, 10);
+  if (!(await ensureLeadAccess(req, res, leadId))) return;
   const boqs = await db
     .select()
     .from(boqsTable)
@@ -426,17 +576,16 @@ router.get("/leads/:leadId/boqs", async (req, res): Promise<void> => {
 
 router.post("/leads/:leadId/boqs", async (req, res): Promise<void> => {
   const leadId = parseInt(req.params.leadId as string, 10);
-  const me = await getCurrentUser();
+  if (!(await ensureLeadAccess(req, res, leadId))) return;
+  const me = await resolveRequestUser(req);
+  const tenantId = Number(me.tenantId) || 1;
   const b = req.body ?? {};
   const existing = await db
     .select({ v: boqsTable.version })
     .from(boqsTable)
     .where(eq(boqsTable.leadId, leadId));
   const nextV = b.version ?? (existing.reduce((a, x) => Math.max(a, x.v), 0) + 1);
-  const [boq] = await db
-    .insert(boqsTable)
-    .values({ leadId, version: nextV, createdById: me.id })
-    .returning();
+  const [boq] = await insertReturning(db, boqsTable, { tenantId, leadId, version: nextV, createdById: me.id });
   res.status(201).json(formatBoq(boq!));
 });
 
@@ -447,6 +596,7 @@ router.get("/boqs/:id", async (req, res): Promise<void> => {
     res.status(404).json({ error: "BOQ not found" });
     return;
   }
+  if (!(await ensureLeadAccess(req, res, boq.leadId))) return;
   const items = await db
     .select()
     .from(boqItemsTable)
@@ -456,14 +606,24 @@ router.get("/boqs/:id", async (req, res): Promise<void> => {
 });
 
 router.patch("/boqs/:id", async (req, res): Promise<void> => {
-  const id = parseInt(req.params.id as string, 10);
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid BOQ id" }); return; }
+  const [boqExisting] = await db.select().from(boqsTable).where(eq(boqsTable.id, id)).limit(1);
+  if (!boqExisting) { res.status(404).json({ error: "Not found" }); return; }
+  if (!(await ensureLeadAccess(req, res, boqExisting.leadId))) return;
+  const me = await resolveRequestUser(req);
   const update: Record<string, unknown> = {};
-  if (req.body?.status !== undefined) update.status = req.body.status;
-  const [boq] = await db
-    .update(boqsTable)
-    .set(update)
-    .where(eq(boqsTable.id, id))
-    .returning();
+  if (req.body?.status !== undefined) {
+    update.status = req.body.status;
+    if (req.body.status === "approved") {
+      update.approvedById = me.id;
+    }
+  }
+  if (Object.keys(update).length === 0) {
+    res.json(formatBoq(boqExisting));
+    return;
+  }
+  const [boq] = await updateReturning(db, boqsTable, eq(boqsTable.id, id), update);
   if (!boq) {
     res.status(404).json({ error: "Not found" });
     return;
@@ -472,7 +632,13 @@ router.patch("/boqs/:id", async (req, res): Promise<void> => {
 });
 
 router.post("/boqs/:boqId/items", async (req, res): Promise<void> => {
-  const boqId = parseInt(req.params.boqId as string, 10);
+  const boqId = parsePositiveIntId(req.params.boqId);
+  if (!boqId) { res.status(400).json({ error: "Invalid BOQ id" }); return; }
+  const [parentBoq] = await db.select().from(boqsTable).where(eq(boqsTable.id, boqId)).limit(1);
+  if (!parentBoq) { res.status(404).json({ error: "BOQ not found" }); return; }
+  if (!(await ensureLeadAccess(req, res, parentBoq.leadId))) return;
+  const me = await resolveRequestUser(req);
+  const tenantId = Number(me.tenantId) || 1;
   const b = req.body ?? {};
   const q = Number(b.quantity ?? 0);
   const up = Number(b.unitPrice ?? b.rate ?? b.estimatedRate ?? 0);
@@ -481,9 +647,8 @@ router.post("/boqs/:boqId/items", async (req, res): Promise<void> => {
   const base = q * up;
   const total = base + (base * tax) / 100 + (base * margin) / 100;
   const itemName = (b.itemName || b.description || b.name || "BOQ Item").trim();
-  const [item] = await db
-    .insert(boqItemsTable)
-    .values({
+  const [item] = await insertReturning(db, boqItemsTable, {
+      tenantId,
       boqId,
       itemName,
       category: b.category ?? "General",
@@ -494,29 +659,33 @@ router.post("/boqs/:boqId/items", async (req, res): Promise<void> => {
       marginPercent: String(margin),
       totalPrice: total.toFixed(2),
       sortOrder: b.sortOrder ?? 0,
-    })
-    .returning();
+    });
   await recomputeBoq(boqId);
   res.status(201).json(formatBoqItem(item!));
 });
 
 router.delete("/boq-items/:id", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
-  const [item] = await db
-    .delete(boqItemsTable)
-    .where(eq(boqItemsTable.id, id))
-    .returning();
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid BOQ item id" }); return; }
+  const [existing] = await db.select().from(boqItemsTable).where(eq(boqItemsTable.id, id)).limit(1);
+  if (!existing) { res.sendStatus(204); return; }
+  const [boq] = await db.select().from(boqsTable).where(eq(boqsTable.id, existing.boqId)).limit(1);
+  if (boq && !(await ensureLeadAccess(req, res, boq.leadId))) return;
+  const [item] = await deleteReturning(db, boqItemsTable, eq(boqItemsTable.id, id));
   if (item) await recomputeBoq(item.boqId);
   res.sendStatus(204);
 });
 
 router.patch("/boq-items/:id", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid BOQ item id" }); return; }
   const [existing] = await db.select().from(boqItemsTable).where(eq(boqItemsTable.id, id));
   if (!existing) {
     res.status(404).json({ error: "BOQ item not found" });
     return;
   }
+  const [boq] = await db.select().from(boqsTable).where(eq(boqsTable.id, existing.boqId)).limit(1);
+  if (boq && !(await ensureLeadAccess(req, res, boq.leadId))) return;
   const b = req.body ?? {};
   const q = b.quantity !== undefined ? Number(b.quantity) : Number(existing.quantity);
   const up = b.unitPrice !== undefined ? Number(b.unitPrice) : Number(existing.unitPrice);
@@ -537,11 +706,7 @@ router.patch("/boq-items/:id", async (req, res): Promise<void> => {
   if (b.unit !== undefined) update.unit = b.unit;
   if (b.sortOrder !== undefined) update.sortOrder = b.sortOrder;
 
-  const [item] = await db
-    .update(boqItemsTable)
-    .set(update)
-    .where(eq(boqItemsTable.id, id))
-    .returning();
+  const [item] = await updateReturning(db, boqItemsTable, eq(boqItemsTable.id, id), update);
 
   await recomputeBoq(existing.boqId);
   res.json(formatBoqItem(item!));
@@ -549,6 +714,7 @@ router.patch("/boq-items/:id", async (req, res): Promise<void> => {
 
 router.get("/leads/:leadId/negotiations", async (req, res): Promise<void> => {
   const leadId = parseInt(req.params.leadId as string, 10);
+  if (!(await ensureLeadAccess(req, res, leadId))) return;
   const rows = await db
     .select()
     .from(negotiationsTable)
@@ -559,7 +725,9 @@ router.get("/leads/:leadId/negotiations", async (req, res): Promise<void> => {
 
 router.post("/leads/:leadId/negotiations", async (req, res): Promise<void> => {
   const leadId = parseInt(req.params.leadId as string, 10);
-  const me = await getCurrentUser();
+  if (!(await ensureLeadAccess(req, res, leadId))) return;
+  const me = await resolveRequestUser(req);
+  const tenantId = Number(me.tenantId) || 1;
   const b = req.body ?? {};
   const existing = await db
     .select({ r: negotiationsTable.roundNumber })
@@ -567,9 +735,8 @@ router.post("/leads/:leadId/negotiations", async (req, res): Promise<void> => {
     .where(eq(negotiationsTable.leadId, leadId));
   const nextR = existing.reduce((a, x) => Math.max(a, x.r), 0) + 1;
   const requiresApproval = b.requiresApproval ?? Number(b.discountPercent ?? 0) > 10;
-  const [neg] = await db
-    .insert(negotiationsTable)
-    .values({
+  const [neg] = await insertReturning(db, negotiationsTable, {
+      tenantId,
       leadId,
       roundNumber: nextR,
       revisedAmount:
@@ -579,21 +746,34 @@ router.post("/leads/:leadId/negotiations", async (req, res): Promise<void> => {
       requiresApproval,
       notes: b.notes ?? null,
       createdById: me.id,
-    })
-    .returning();
+    });
   res.status(201).json(formatNeg(neg!));
 });
 
 router.patch("/negotiations/:id", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid negotiation id" }); return; }
+  const [existing] = await db.select().from(negotiationsTable).where(eq(negotiationsTable.id, id)).limit(1);
+  if (!existing) { res.status(404).json({ error: "Not found" }); return; }
+  if (!(await ensureLeadAccess(req, res, existing.leadId))) return;
+  const me = await resolveRequestUser(req);
   const update: Record<string, unknown> = {};
-  if (req.body?.status !== undefined) update.status = req.body.status;
+  if (req.body?.status !== undefined) {
+    if (existing.requiresApproval && req.body.status === "approved" && !["admin", "sales_manager"].includes(me.activeRole)) {
+      res.status(403).json({ error: "Discounts >10% require Admin or Sales Manager approval." });
+      return;
+    }
+    update.status = req.body.status;
+    if (req.body.status === "approved") {
+      update.approvedById = me.id;
+    }
+  }
   if (req.body?.notes !== undefined) update.notes = req.body.notes;
-  const [neg] = await db
-    .update(negotiationsTable)
-    .set(update)
-    .where(eq(negotiationsTable.id, id))
-    .returning();
+  if (Object.keys(update).length === 0) {
+    res.json(formatNeg(existing));
+    return;
+  }
+  const [neg] = await updateReturning(db, negotiationsTable, eq(negotiationsTable.id, id), update);
   if (!neg) {
     res.status(404).json({ error: "Not found" });
     return;
@@ -698,8 +878,14 @@ const addDays = (base: Date, days: number): string => {
 
 router.post("/leads/:id/convert", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid lead id" }); return; }
   const body = req.body ?? {};
-  const me = await getCurrentUser();
+  const me = await resolveRequestUser(req);
+  if (!LEAD_WRITE_ROLES.has(me.activeRole)) {
+    res.status(403).json({ error: "Access denied. Only admin, sales manager, or PM can convert leads." });
+    return;
+  }
+  if (!(await ensureLeadAccess(req, res, id))) return;
 
   const [lead] = await db
     .select()
@@ -731,6 +917,15 @@ router.post("/leads/:id/convert", async (req, res): Promise<void> => {
   const endDateStr: string =
     (typeof body.endDate === "string" && body.endDate) || fallbackEnd;
 
+  // 1. Source final negotiated contract value and approved cost budget:
+  const leadNegotiations = await db
+    .select()
+    .from(negotiationsTable)
+    .where(eq(negotiationsTable.leadId, lead.id))
+    .orderBy(desc(negotiationsTable.roundNumber));
+  const approvedNeg = leadNegotiations.find((n) => n.status === "approved") || leadNegotiations[0];
+  const negotiatedValue = approvedNeg?.revisedAmount != null ? num(approvedNeg.revisedAmount) : null;
+
   // Try to source the budget from the latest BOQ (sum of grandTotal).
   const leadBoqs = await db
     .select()
@@ -738,144 +933,214 @@ router.post("/leads/:id/convert", async (req, res): Promise<void> => {
     .where(eq(boqsTable.leadId, lead.id))
     .orderBy(desc(boqsTable.version));
   const latestBoq = leadBoqs[0];
-  const budgetFromBoq = latestBoq ? num(latestBoq.grandTotal) : null;
-  const projectBudget =
-    budgetFromBoq ?? num(lead.budgetEstimate as unknown) ?? null;
+  const contractFromBoq = latestBoq ? num(latestBoq.grandTotal) : null;
+  const costBudgetFromBoq = latestBoq ? (num(latestBoq.subtotal) ?? num(latestBoq.grandTotal)) : null;
+  const leadEstimate = num(lead.budgetEstimate as unknown);
 
-  // 1. Create the project.
-  const [project] = await db
-    .insert(projectsTable)
-    .values({
-      name: projectName,
-      type: lead.projectType ?? null,
-      location: lead.location ?? null,
-      clientName: (lead.company as string | null) ?? lead.customerName,
-      startDate: startDateStr,
-      endDate: endDateStr,
-      budget: projectBudget != null ? String(projectBudget) : null,
-      description: `Converted from lead ${lead.leadNumber}.`,
-      status: "planning",
-      progress: 0,
-      teamSize: null,
-      createdById: me.id,
-    })
-    .returning();
-  if (!project) {
-    res.status(500).json({ error: "Failed to create project" });
-    return;
-  }
+  const bodyContractVal = num(body.contractValue);
+  const bodyApprovedBudget = num(body.approvedBudget);
 
-  // 2. Add the lead's customer as the primary client stakeholder.
-  await db.insert(stakeholdersTable).values({
-    projectId: project.id,
-    name: lead.customerName,
-    email: (lead.contactEmail as string | null) ?? null,
-    phone: (lead.contactPhone as string | null) ?? null,
-    organization: (lead.company as string | null) ?? null,
-    role: "Client",
-    accessLevel: "read",
-  });
+  // Contract Value = Payload override OR Approved Negotiation revised amount OR latest BOQ grand total OR lead estimate
+  const finalContractValue =
+    (bodyContractVal != null && bodyContractVal > 0 ? bodyContractVal : null) ??
+    negotiatedValue ??
+    contractFromBoq ??
+    leadEstimate ??
+    null;
 
-  // 3. Seed budget items from the latest BOQ items if any, else a single line.
-  if (latestBoq) {
-    const items = await db
-      .select()
-      .from(boqItemsTable)
-      .where(eq(boqItemsTable.boqId, latestBoq.id));
-    if (items.length) {
-      // Group BOQ items by category (or "General") and budget the total.
-      const grouped = new Map<string, number>();
-      for (const it of items) {
-        const cat = ((it.category as string | null) ?? "General").trim();
-        const amt = num(it.totalPrice) ?? 0;
-        grouped.set(cat, (grouped.get(cat) ?? 0) + amt);
-      }
-      let i = 1;
-      for (const [cat, total] of grouped) {
-        await db.insert(budgetItemsTable).values({
-          projectId: project.id,
-          costCode: `BOQ-${String(i).padStart(3, "0")}`,
-          description: cat,
-          budgeted: total.toFixed(2),
+  // Approved Cost Budget = Payload override OR latest BOQ pre-tax subtotal OR lead estimate
+  const finalApprovedBudget =
+    (bodyApprovedBudget != null && bodyApprovedBudget > 0 ? bodyApprovedBudget : null) ??
+    costBudgetFromBoq ??
+    leadEstimate ??
+    null;
+
+  const projectBudget = finalApprovedBudget ?? finalContractValue;
+
+  const projectManagerId = body.projectManagerId ? Number(body.projectManagerId) : null;
+  const siteEngineerId = body.siteEngineerId ? Number(body.siteEngineerId) : null;
+  const siteSupervisorId = body.siteSupervisorId ? Number(body.siteSupervisorId) : null;
+  const qaEngineerId = body.qaEngineerId ? Number(body.qaEngineerId) : null;
+  const clientPmcId = body.clientPmcId ? Number(body.clientPmcId) : null;
+
+  // Create Project, Stakeholder, Cost Budget, Tasks & Lead linkage atomically in one MySQL transaction
+  const project = await db.transaction(async (tx) => {
+    const tenantId = Number(me.tenantId) || 1;
+    const [createdProj] = await insertReturning(tx, projectsTable, {
+        tenantId,
+        name: projectName,
+        type: lead.projectType ?? null,
+        location: lead.location ?? null,
+        clientName: (lead.company as string | null) ?? lead.customerName,
+        startDate: startDateStr,
+        endDate: endDateStr,
+        budget: projectBudget != null ? String(projectBudget) : null,
+        contractValue: finalContractValue != null ? String(finalContractValue) : null,
+        approvedBudget: finalApprovedBudget != null ? String(finalApprovedBudget) : null,
+        projectManagerId,
+        siteEngineerId,
+        siteSupervisorId,
+        qaEngineerId,
+        clientPmcId,
+        description: `Converted from lead ${lead.leadNumber}.`,
+        status: "planning",
+        progress: 0,
+        teamSize: null,
+        createdById: me.id,
+      });
+    if (!createdProj) return null;
+
+    await tx.insert(stakeholdersTable).values({
+      tenantId: Number(me.tenantId) || 1,
+      projectId: createdProj.id,
+      name: lead.customerName,
+      email: (lead.contactEmail as string | null) ?? null,
+      phone: (lead.contactPhone as string | null) ?? null,
+      organization: (lead.company as string | null) ?? null,
+      role: "Client",
+      accessLevel: "read",
+    });
+
+    if (latestBoq) {
+      const items = await tx
+        .select()
+        .from(boqItemsTable)
+        .where(eq(boqItemsTable.boqId, latestBoq.id));
+      if (items.length) {
+        // Seed internal cost budget by category using pre-tax/pre-margin baseAmount when available
+        const grouped = new Map<string, number>();
+        for (const it of items) {
+          const cat = ((it.category as string | null) ?? "General").trim();
+          const baseAmt = (num(it.quantity) ?? 0) * (num(it.unitPrice) ?? 0);
+          const amt = baseAmt > 0 ? baseAmt : (num(it.totalPrice) ?? 0);
+          grouped.set(cat, (grouped.get(cat) ?? 0) + amt);
+        }
+        let i = 1;
+        for (const [cat, total] of grouped) {
+          await tx.insert(budgetItemsTable).values({
+            tenantId: Number(me.tenantId) || 1,
+            projectId: createdProj.id,
+            costCode: `BOQ-${String(i).padStart(3, "0")}`,
+            description: cat,
+            budgeted: total.toFixed(2),
+            actual: "0",
+            committed: "0",
+          });
+          i += 1;
+        }
+      } else if (projectBudget != null) {
+        await tx.insert(budgetItemsTable).values({
+          tenantId,
+          projectId: createdProj.id,
+          costCode: "BOQ-001",
+          description: "Project total (from BOQ)",
+          budgeted: projectBudget.toFixed(2),
           actual: "0",
           committed: "0",
         });
-        i += 1;
       }
     } else if (projectBudget != null) {
-      await db.insert(budgetItemsTable).values({
-        projectId: project.id,
-        costCode: "BOQ-001",
-        description: "Project total (from BOQ)",
+      await tx.insert(budgetItemsTable).values({
+        tenantId,
+        projectId: createdProj.id,
+        costCode: "EST-001",
+        description: "Initial estimate (from lead)",
         budgeted: projectBudget.toFixed(2),
         actual: "0",
         committed: "0",
       });
     }
-  } else if (projectBudget != null) {
-    await db.insert(budgetItemsTable).values({
-      projectId: project.id,
-      costCode: "EST-001",
-      description: "Initial estimate (from lead)",
-      budgeted: projectBudget.toFixed(2),
-      actual: "0",
-      committed: "0",
-    });
+
+    const [tenantRow] = await tx
+      .select({ domainKey: tenantsTable.domainKey })
+      .from(tenantsTable)
+      .where(eq(tenantsTable.id, tenantId))
+      .limit(1);
+    const domainMaster = getDomainMasterData(tenantRow?.domainKey);
+    const starterItems = domainMaster.taskTemplates[0]?.items || [];
+
+    let taskRows: Array<typeof tasksTable.$inferInsert>;
+    if (starterItems.length > 0) {
+      let runningOffset = 0;
+      taskRows = starterItems.map((tpl) => {
+        const startOffset = runningOffset;
+        const durationDays = Math.max(1, Number(tpl.estimatedDays) || 7);
+        runningOffset += durationDays;
+        return {
+          tenantId,
+          projectId: createdProj.id,
+          title: tpl.title,
+          description: `[${tpl.phase}] ${tpl.description || tpl.title}`,
+          assignedToId: null,
+          startDate: addDays(startBase, startOffset),
+          endDate: addDays(startBase, startOffset + durationDays),
+          priority: (tpl.priority || "medium") as "low" | "medium" | "high",
+          status: "todo" as const,
+          progress: 0,
+          parentTaskId: null,
+          createdById: me.id,
+        };
+      });
+    } else {
+      taskRows = PROJECT_LIFECYCLE.map((tpl) => ({
+        tenantId,
+        projectId: createdProj.id,
+        title: tpl.title,
+        description: `[${tpl.phase}] ${tpl.description}`,
+        assignedToId: null,
+        startDate: addDays(startBase, tpl.startOffset),
+        endDate: addDays(startBase, tpl.startOffset + tpl.durationDays),
+        priority: "medium" as const,
+        status: "todo" as const,
+        progress: 0,
+        parentTaskId: null,
+        createdById: me.id,
+      }));
+    }
+    await tx.insert(tasksTable).values(taskRows);
+
+    await tx
+      .update(leadsTable)
+      .set({
+        status: "won",
+        stage: "finalization",
+        wonProjectId: createdProj.id,
+      })
+      .where(eq(leadsTable.id, lead.id));
+
+    return createdProj;
+  });
+
+  if (!project) {
+    res.status(500).json({ error: "Failed to create project" });
+    return;
   }
 
-  // 4. Seed the lifecycle of tasks.
-  for (const tpl of PROJECT_LIFECYCLE) {
-    const taskStart = addDays(startBase, tpl.startOffset);
-    const taskEnd = addDays(startBase, tpl.startOffset + tpl.durationDays);
-    await db.insert(tasksTable).values({
-      projectId: project.id,
-      title: tpl.title,
-      description: `[${tpl.phase}] ${tpl.description}`,
-      assignedToId: null,
-      startDate: taskStart,
-      endDate: taskEnd,
-      priority: "medium",
-      status: "todo",
-      progress: 0,
-      parentTaskId: null,
-      createdById: me.id,
-    });
-  }
-
-  // 5. Mark the lead as won and link to the new project.
-  await db
-    .update(leadsTable)
-    .set({
-      status: "won",
-      stage: "finalization",
-      wonProjectId: project.id,
-    })
-    .where(eq(leadsTable.id, lead.id));
-
-  // 6. Audit log + notification.
-  await db.insert(auditLogsTable).values({
-    userId: me.id,
-    activity: `Converted lead ${lead.leadNumber} → project ${project.name}`,
-    resourceType: "project",
-    resourceId: project.id,
-    status: "success",
-    metadata: JSON.stringify({
-      leadId: lead.id,
-      leadNumber: lead.leadNumber,
-      projectId: project.id,
-    }),
-  });
-  await db.insert(notificationsTable).values({
-    userId: lead.ownerId ?? me.id,
-    notificationType: "project_created",
-    title: "Lead converted to project",
-    message: `${lead.customerName} (${lead.leadNumber}) is now project "${project.name}". A ${PROJECT_LIFECYCLE.length}-step lifecycle has been seeded.`,
+  // 6. Audit log + notifications to lead owner & assigned project execution team + SSE
+  await emitWorkflowEvent({
+    type: "project_created",
+    projectId: project.id,
+    actorId: me.id,
+    targetUserIds: [
+      lead.ownerId,
+      project.projectManagerId,
+      project.siteEngineerId,
+      project.siteSupervisorId,
+      project.qaEngineerId,
+    ],
+    entityType: "project",
+    entityId: project.id,
+    title: "Lead converted to active project",
+    message: `${lead.customerName} (${lead.leadNumber}) is now project "${project.name}". Execution lifecycle seeded.`,
+    link: `/projects/${project.id}`,
+    auditActivity: `Converted lead ${lead.leadNumber} → project ${project.name}`,
+    payload: { leadId: lead.id, projectId: project.id, name: project.name },
   });
 
-  res.status(201).json(numKeys(project, ["budget"]));
+  res.status(201).json(numKeys(project, ["budget", "contractValue", "approvedBudget"]));
 });
 
-router.post("/leads/ensure-seed", async (_req, res): Promise<void> => {
+router.post("/leads/ensure-seed", gateInProduction, requireRole(["admin", "sales_manager"]), async (_req, res): Promise<void> => {
   const { ensurePreConstructionSeed } = await import("../seed");
   await ensurePreConstructionSeed();
   res.json({ success: true, message: "Pre-construction pipeline seed ensured" });

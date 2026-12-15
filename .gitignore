@@ -58,3 +58,7 @@ zipFile.zip
 # Replit
 .cache/
 .local/
+
+# Local runtime binaries and uploads
+cloudflared.exe
+artifacts/api-server/uploads/

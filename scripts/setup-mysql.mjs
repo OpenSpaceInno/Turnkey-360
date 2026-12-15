@@ -179,7 +179,7 @@ async function run() {
     await connection.query(`USE \`${database}\`;`);
 
     // 3. Read & Execute SQL Schema
-    console.log(`\n⏳ Executing 32 table definitions & seeds from mysql-schema.sql...`);
+    console.log(`\n⏳ Executing 67 table definitions from mysql-schema.sql...`);
     const ddlContent = fs.readFileSync(schemaSqlPath, "utf-8");
 
     // Execute script

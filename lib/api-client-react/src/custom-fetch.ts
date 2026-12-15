@@ -121,7 +121,8 @@ function hasNoBody(response: Response, method: string): boolean {
   if (method === "HEAD") return true;
   if (NO_BODY_STATUS.has(response.status)) return true;
   if (response.headers.get("content-length") === "0") return true;
-  if (response.body === null) return true;
+  // Do NOT treat `response.body === null` as empty: Android WebView / CapacitorHttp
+  // may construct Response objects without a ReadableStream while still exposing `.text()`.
   return false;
 }
 
@@ -153,6 +154,9 @@ function buildErrorMessage(response: Response, data: unknown): string {
 
   if (typeof data === "string") {
     const text = data.trim();
+    if (text.startsWith("<")) {
+      return `${prefix}: Unable to reach the API service cleanly. Please verify the server is running.`;
+    }
     return text ? `${prefix}: ${truncate(text)}` : prefix;
   }
 
@@ -216,9 +220,13 @@ export class ResponseParseError extends Error {
     cause: unknown,
     requestInfo: { method: string; url: string },
   ) {
+    const trimmed = rawBody.trimStart().toLowerCase();
+    const looksLikeHtml = trimmed.startsWith("<!doctype") || trimmed.startsWith("<html") || trimmed.startsWith("<");
     super(
-      `Failed to parse response from ${requestInfo.method} ${response.url || requestInfo.url} ` +
-        `(${response.status} ${response.statusText}) as JSON`,
+      looksLikeHtml
+        ? `Unable to reach the Turnkey 360° API service (HTTP ${response.status} returned an HTML page instead of JSON). Please check your connection or verify the server is online.`
+        : `Failed to parse response from ${requestInfo.method} ${response.url || requestInfo.url} ` +
+            `(${response.status} ${response.statusText}) as JSON`,
     );
     Object.setPrototypeOf(this, new.target.prototype);
 
@@ -308,7 +316,16 @@ async function parseSuccessBody(
 
     case "text": {
       const text = await response.text();
-      return text === "" ? null : text;
+      if (text === "") return null;
+      const normalized = stripBom(text);
+      if (looksLikeJson(normalized)) {
+        try {
+          return JSON.parse(normalized);
+        } catch {
+          return text;
+        }
+      }
+      return text;
     }
 
     case "blob":
@@ -372,7 +389,7 @@ export async function customFetch<T = unknown>(
 
   const requestInfo = { method, url: resolveUrl(input) };
 
-  const response = await fetch(input, { ...init, method, headers });
+  const response = await fetch(input, { credentials: "include", ...init, method, headers });
 
   if (!response.ok) {
     const errorData = await parseErrorBody(response, method);

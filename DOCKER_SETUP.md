@@ -58,7 +58,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml down
    ```env
    CORS_ORIGIN=https://yourdomain.com,https://api.yourdomain.com
    ```
-3. Nginx (`artifacts/kanak-turnkey/nginx.conf`) reverse-proxies `/api/` to `http://backend:3000/api/` while preserving `X-Forwarded-Proto`.
+3. Nginx (`artifacts/Turnkey 360 - Mobile/nginx.conf`) reverse-proxies `/api/` to `http://backend:3000/api/` while preserving `X-Forwarded-Proto`.
 
 ---
 

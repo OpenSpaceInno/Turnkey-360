@@ -14,7 +14,7 @@ A comprehensive Turnkey Project Management System for an Indian construction/EPC
 
 - **Monorepo** managed with `pnpm`
 - **Backend API**: Express 5 + Drizzle ORM at `artifacts/api-server`
-- **Frontend Web UI**: React 19 + Vite 7 + Tailwind CSS v4 + TanStack Query + shadcn/ui at `artifacts/kanak-turnkey`
+- **Frontend Web UI**: React 19 + Vite 7 + Tailwind CSS v4 + TanStack Query + shadcn/ui at `artifacts/Turnkey 360 - Mobile`
 - **Database Support**:
   - **MySQL 8.0**: DDL schema & seed data at `lib/db/mysql-schema.sql` (compatible with phpMyAdmin)
   - **PostgreSQL / PGlite**: Drizzle schema at `lib/db/src/schema/index.ts` (supports Supabase, external PG, and zero-config local PGlite)
@@ -89,7 +89,7 @@ When deploying with HTTPS behind a reverse proxy (Nginx, Traefik, AWS ALB, Cloud
    CORS_ORIGIN=https://yourdomain.com,https://api.yourdomain.com
    ```
    Credentials (`credentials: true`), preflight `OPTIONS`, and security headers (`Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`) are handled automatically.
-3. **Nginx Frontend Proxy**: [`artifacts/kanak-turnkey/nginx.conf`](./artifacts/kanak-turnkey/nginx.conf) passes all `/api/` traffic directly to the backend container.
+3. **Nginx Frontend Proxy**: [`artifacts/Turnkey 360 - Mobile/nginx.conf`](./artifacts/Turnkey%20360%20-%20Mobile/nginx.conf) passes all `/api/` traffic directly to the backend container.
 
 ---
 

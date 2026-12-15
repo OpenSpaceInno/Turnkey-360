@@ -1,4 +1,4 @@
-import { eq, and, isNull } from "drizzle-orm";
+import { eq, and, isNull, sql, like } from "drizzle-orm";
 import {
   db,
   usersTable,
@@ -32,10 +32,36 @@ import {
   auditLogsTable,
   rolesTable,
   companySettingsTable,
+  punchListItemsTable,
+  workersTable,
+  workerAttendanceTable,
+  equipmentTable,
+  equipmentUsageLogsTable,
+  clientMaterialApprovalsTable,
+  clientHandoverItemsTable,
+  bankReconciliationsTable,
+  subcontractorWorkOrdersTable,
+  subcontractorWorkOrderItemsTable,
+  retentionRecordsTable,
+  clientRfisTable,
+  clientDlpDefectsTable,
+  branchesTable,
+  cpmScheduleTasksTable,
+  projectRiskAssessmentsTable,
+  boqTakeoffsTable,
+  domainConfigsTable,
+  tenantsTable,
+  erpIntegrationsTable,
+  platformAdminsTable,
 } from "@workspace/db";
 import { logger } from "./lib/logger";
 import { hashPassword } from "./lib/password";
+import { insertReturning } from "./lib/db-helpers";
+import { ALL_MODULE_KEYS, DEFAULT_DOMAIN_DEFINITIONS, upgradeLegacyPermissions } from "./lib/saas-domains";
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. WAREHOUSE SEED
+// ─────────────────────────────────────────────────────────────────────────────
 async function ensureWarehouseSeed(): Promise<void> {
   try {
     const [warehouseMat] = await db
@@ -116,8 +142,9 @@ async function ensureWarehouseSeed(): Promise<void> {
             toProjectId: firstProject.id,
             quantity: "150",
             unit: "bag",
-            status: "dispatched",
+            status: "completed",
             dispatchDate: new Date(),
+            receivedDate: new Date(),
             notes: "Internal stock transfer from central warehouse for Tower 2 foundation.",
             createdById: firstUser.id,
           },
@@ -128,8 +155,9 @@ async function ensureWarehouseSeed(): Promise<void> {
             toProjectId: firstProject.id,
             quantity: "200",
             unit: "m",
-            status: "pending",
-            notes: "Transfer scheduled for electrical riser work.",
+            status: "dispatched",
+            dispatchDate: new Date(),
+            notes: "Transfer dispatched for Level 3 electrical riser cabling.",
             createdById: firstUser.id,
           },
         ]);
@@ -140,110 +168,95 @@ async function ensureWarehouseSeed(): Promise<void> {
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 2. FINANCE SEED
+// ─────────────────────────────────────────────────────────────────────────────
 async function ensureFinanceSeed(): Promise<void> {
   try {
     const [existingRa] = await db.select().from(raBillsTable).limit(1);
-    const projects = await db.select().from(projectsTable);
+    const [project] = await db.select().from(projectsTable).limit(1);
     const users = await db.select().from(usersTable);
     const pos = await db.select().from(purchaseOrdersTable);
-    const vendors = await db.select().from(vendorsTable);
 
-    const p1 = projects[0]?.id || 1;
-    const p2 = projects[1]?.id || 2;
+    if (!project) return;
+    const p1 = project.id;
     const adminUser = users[0]?.id || 1;
 
-    if (!existingRa && p1) {
+    if (!existingRa) {
       logger.info("Seeding initial Running Account (RA) Bills...");
       await db.insert(raBillsTable).values([
         {
           projectId: p1,
           billNumber: "RA-SEN-2026-001",
-          milestone: "50% Structural RCC Slab Completed",
-          description: "Certified progress bill for Tower 2 Level 4 structural casting.",
-          workCompletionPercent: "50.00",
-          grossAmount: "3200000",
+          milestone: "Civil Shell & Core Blockwork Completed",
+          description: "Certified progress bill for core civil structure and perimeter masonry.",
+          workCompletionPercent: "100.00",
+          grossAmount: "7500000",
           retentionPercent: "5.00",
-          retentionAmount: "160000",
-          advanceDeduction: "200000",
-          netBillableAmount: "2840000",
-          amount: "2840000",
-          supportingDocsUrl: "JMS_Tower2_L4_RCC.pdf, Concrete_Cube_28Day_Test.pdf",
-          status: "submitted",
+          retentionAmount: "375000",
+          advanceDeduction: "0",
+          netBillableAmount: "7125000",
+          amount: "7125000",
+          supportingDocsUrl: "JMS_Civil_Blockwork_Core.pdf, Concrete_Strength_Cert.pdf",
+          status: "paid",
+          pmApprovedById: adminUser,
+          pmApprovedAt: new Date(),
           createdById: adminUser,
         },
         {
-          projectId: p2,
-          billNumber: "RA-CTY-2026-002",
-          milestone: "MEP Electrical Riser & Conduit Installation",
-          description: "Running bill for electrical shafts and DB dressing floors 1 to 12.",
-          workCompletionPercent: "72.00",
+          projectId: p1,
+          billNumber: "RA-SEN-2026-002",
+          milestone: "MEP Primary Risers & Secondary Ducting 50%",
+          description: "Running bill for electrical shafts and HVAC VRV refrigerant lines.",
+          workCompletionPercent: "50.00",
+          grossAmount: "6000000",
+          retentionPercent: "5.00",
+          retentionAmount: "300000",
+          advanceDeduction: "0",
+          netBillableAmount: "5700000",
+          amount: "5700000",
+          supportingDocsUrl: "JMS_MEP_Shafts_F1_4.pdf, Pressure_Test_Sheet.pdf",
+          status: "invoiced",
+          pmApprovedById: adminUser,
+          pmApprovedAt: new Date(),
+          createdById: adminUser,
+        },
+        {
+          projectId: p1,
+          billNumber: "RA-SEN-2026-003",
+          milestone: "False Ceiling Framing & Level 3 Electrical Termination",
+          description: "Submitted for client PMC verification and joint measurement review.",
+          workCompletionPercent: "25.00",
           grossAmount: "4500000",
           retentionPercent: "5.00",
           retentionAmount: "225000",
           advanceDeduction: "0",
           netBillableAmount: "4275000",
           amount: "4275000",
-          supportingDocsUrl: "JMS_MEP_Shafts_F1_12.pdf",
-          status: "approved",
-          pmApprovedById: adminUser,
-          pmApprovedAt: new Date(),
-          createdById: adminUser,
-        },
-        {
-          projectId: p2,
-          billNumber: "RA-CTY-2026-001",
-          milestone: "Basement HVAC Ducting & Plant Room Installation",
-          description: "Primary chiller installation and primary chilled water headers.",
-          workCompletionPercent: "100.00",
-          grossAmount: "2000000",
-          retentionPercent: "5.00",
-          retentionAmount: "100000",
-          advanceDeduction: "0",
-          netBillableAmount: "1900000",
-          amount: "1900000",
-          supportingDocsUrl: "JMS_Basement_Chillers.pdf, Pressure_Test_Certificate.pdf",
-          status: "invoiced",
-          pmApprovedById: adminUser,
-          pmApprovedAt: new Date(),
+          supportingDocsUrl: "JMS_Ceiling_L3_Draft.pdf",
+          status: "submitted",
           createdById: adminUser,
         },
       ]);
     }
 
-    // Ensure site petty cash vouchers exist in expensesTable
     const [existingSiteExp] = await db
       .select()
       .from(expensesTable)
       .where(eq(expensesTable.paymentMode, "petty_cash"))
       .limit(1);
 
-    if (!existingSiteExp && p1) {
+    if (!existingSiteExp) {
       logger.info("Seeding initial Site Petty Cash & Field Expenses...");
       await db.insert(expensesTable).values([
         {
           projectId: p1,
-          description: "10 bags OPC-53 cement for urgent column honeycombing repair",
-          amount: "3800",
-          category: "materials",
+          description: "Site safety helmets (25 nos) & high-visibility vests",
+          amount: "6400",
+          category: "tools",
           paymentMode: "petty_cash",
-          vendorOrShopName: "Shree Ganesh Hardware & Cement",
-          billReferenceNumber: "CM-4821",
-          materialName: "Cement — OPC 53 grade",
-          materialQuantity: "10",
-          materialUnit: "bag",
-          creditedToInventory: true,
-          expenseDate: new Date().toISOString().split("T")[0],
-          status: "submitted",
-          submittedById: adminUser,
-        },
-        {
-          projectId: p1,
-          description: "Diesel fuel for 125kVA generator during power shutdown (60 L)",
-          amount: "5400",
-          category: "fuel",
-          paymentMode: "petty_cash",
-          vendorOrShopName: "HP Auto Fuel Hinjewadi",
-          billReferenceNumber: "HP-99381",
+          vendorOrShopName: "Apex Safety Equipment Pune",
+          billReferenceNumber: "APX-8821",
           expenseDate: new Date().toISOString().split("T")[0],
           status: "approved",
           submittedById: adminUser,
@@ -251,13 +264,27 @@ async function ensureFinanceSeed(): Promise<void> {
           approvedAt: new Date(),
         },
         {
-          projectId: p2,
-          description: "Urgent core cutting drill bits and anchor fasteners",
-          amount: "2200",
-          category: "tools",
-          paymentMode: "site_upi",
-          vendorOrShopName: "Peenya Industrial Fasteners",
-          billReferenceNumber: "UPI-TXN-7721",
+          projectId: p1,
+          description: "Emergency scaffolding couplers and heavy clamps",
+          amount: "4800",
+          category: "materials",
+          paymentMode: "petty_cash",
+          vendorOrShopName: "Shree Ganesh Hardware",
+          billReferenceNumber: "SGH-4412",
+          expenseDate: new Date().toISOString().split("T")[0],
+          status: "approved",
+          submittedById: adminUser,
+          approvedById: adminUser,
+          approvedAt: new Date(),
+        },
+        {
+          projectId: p1,
+          description: "Site drinking water tanker replenishment (4,000 L)",
+          amount: "3500",
+          category: "utilities",
+          paymentMode: "petty_cash",
+          vendorOrShopName: "Hinjewadi Water Services",
+          billReferenceNumber: "HWS-9011",
           expenseDate: new Date().toISOString().split("T")[0],
           status: "settled",
           submittedById: adminUser,
@@ -266,10 +293,21 @@ async function ensureFinanceSeed(): Promise<void> {
           settledAt: new Date(),
           settlementReference: "FLOAT-SETTLE-001",
         },
+        {
+          projectId: p1,
+          description: "Diesel fuel for site generator 125kVA (80 L)",
+          amount: "7600",
+          category: "fuel",
+          paymentMode: "petty_cash",
+          vendorOrShopName: "HP Auto Fuel Hinjewadi",
+          billReferenceNumber: "HP-7712",
+          expenseDate: new Date().toISOString().split("T")[0],
+          status: "submitted",
+          submittedById: adminUser,
+        },
       ]);
     }
 
-    // Ensure PO linkage on vendor invoices if missing
     if (pos.length > 0) {
       const [vinv] = await db.select().from(vendorInvoicesTable).limit(1);
       if (vinv && !vinv.poAmount) {
@@ -293,21 +331,16 @@ async function ensureFinanceSeed(): Promise<void> {
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. TRACK 1: CLIENT BILLING SEED
+// ─────────────────────────────────────────────────────────────────────────────
 export async function ensureTrack1ClientBillingSeed(): Promise<void> {
   try {
-    const [firstProject] = await db.select().from(projectsTable).limit(1);
-    const [secondProject] = await db.select().from(projectsTable).offset(1).limit(1);
-    const [firstUser] = await db.select().from(usersTable).limit(1);
+    const [project] = await db.select().from(projectsTable).limit(1);
+    const [user] = await db.select().from(usersTable).limit(1);
+    if (!project || !user) return;
 
-    if (!firstProject || !firstUser) return;
-
-    const p1Id = firstProject.id;
-    const p2Id = secondProject ? secondProject.id : p1Id;
-    const today = new Date().toISOString().split("T")[0];
-
-    logger.info("Verifying & Seeding Track 1 Client Billing (AR) states...");
-
-    // 1. Backfill legacy null fields on existing RA Bills
+    const p1Id = project.id;
     const existingBills = await db.select().from(raBillsTable);
     for (const b of existingBills) {
       if (!b.grossAmount || !b.netBillableAmount) {
@@ -328,7 +361,6 @@ export async function ensureTrack1ClientBillingSeed(): Promise<void> {
       }
     }
 
-    // 2. Backfill legacy null totalWithTax on existing Invoices
     const existingInvoices = await db.select().from(invoicesTable);
     for (const inv of existingInvoices) {
       if (!inv.totalWithTax) {
@@ -345,852 +377,130 @@ export async function ensureTrack1ClientBillingSeed(): Promise<void> {
           .where(eq(invoicesTable.id, inv.id));
       }
     }
-
-    // 3. Ensure a Draft RA Bill exists (Ready for Verification & Submission)
-    const [draftRa] = await db
-      .select()
-      .from(raBillsTable)
-      .where(eq(raBillsTable.status, "draft"))
-      .limit(1);
-
-    if (!draftRa) {
-      await db.insert(raBillsTable).values({
-        projectId: p1Id,
-        billNumber: "RA-SEN-2026-004",
-        milestone: "Flooring Screed & False Ceiling Measurement (Floor 6)",
-        description: "Joint measurements recorded on site by Site Engineer for 12,000 sqft false ceiling grid and floor screed.",
-        workCompletionPercent: "45.00",
-        grossAmount: "2200000",
-        retentionPercent: "5.00",
-        retentionAmount: "110000",
-        advanceDeduction: "50000",
-        netBillableAmount: "2040000",
-        amount: "2040000",
-        supportingDocsUrl: "JMS_Floor6_FalseCeiling.pdf, Measurement_Book_Vol3.pdf",
-        status: "draft",
-        createdById: firstUser.id,
-      });
-    }
-
-    // 4. Ensure an RA Bill in 'revision_requested' exists (Showing PM remarks & Resubmission)
-    const [revRa] = await db
-      .select()
-      .from(raBillsTable)
-      .where(eq(raBillsTable.status, "revision_requested"))
-      .limit(1);
-
-    if (!revRa) {
-      await db.insert(raBillsTable).values({
-        projectId: p1Id,
-        billNumber: "RA-SEN-2026-003",
-        milestone: "Glazing & External Facade Cladding",
-        description: "Facade bracket fixing and double-glazed unit installation floors 1 to 4.",
-        workCompletionPercent: "60.00",
-        grossAmount: "4200000",
-        retentionPercent: "5.00",
-        retentionAmount: "210000",
-        advanceDeduction: "0",
-        netBillableAmount: "3990000",
-        amount: "3990000",
-        supportingDocsUrl: "JMS_Facade_F1_4.pdf",
-        status: "revision_requested",
-        revisionRemarks: "Deduct west elevation panels pending wind load test certification (approx ₹4.5L). Resubmit with updated JMS.",
-        createdById: firstUser.id,
-      });
-    }
-
-    // 5. Ensure an RA Bill in 'approved' exists (Ready to Generate Tax Invoice)
-    const [approvedRa] = await db
-      .select()
-      .from(raBillsTable)
-      .where(and(eq(raBillsTable.status, "approved"), isNull(raBillsTable.invoiceId)))
-      .limit(1);
-
-    if (!approvedRa) {
-      await db.insert(raBillsTable).values({
-        projectId: p2Id,
-        billNumber: "RA-CTY-2026-004",
-        milestone: "Plumbing & Sanitary Lines (Tower A Floors 1-8)",
-        description: "Certified progress bill approved by Project Manager, ready for Tax Invoice issuance.",
-        workCompletionPercent: "80.00",
-        grossAmount: "1800000",
-        retentionPercent: "5.00",
-        retentionAmount: "90000",
-        advanceDeduction: "0",
-        netBillableAmount: "1710000",
-        amount: "1710000",
-        supportingDocsUrl: "JMS_Plumbing_TowerA.pdf, Hydrostatic_Pressure_Test.pdf",
-        status: "approved",
-        pmApprovedById: firstUser.id,
-        pmApprovedAt: new Date(),
-        createdById: firstUser.id,
-      });
-    }
-
-    // 6. Ensure a Client Invoice in 'draft' exists (Ready to Send to Client)
-    const [draftInv] = await db
-      .select()
-      .from(invoicesTable)
-      .where(eq(invoicesTable.status, "draft"))
-      .limit(1);
-
-    if (!draftInv) {
-      await db.insert(invoicesTable).values({
-        projectId: p2Id,
-        invoiceNumber: "INV-2026-0051",
-        clientName: secondProject?.clientName || "Citygate Developers",
-        amount: "1710000",
-        gstin: "27AABCC8831K1ZX",
-        taxRate: "18.00",
-        taxAmount: "307800",
-        totalWithTax: "2017800",
-        invoiceDate: today,
-        dueDate: new Date(Date.now() + 30 * 86400000).toISOString().split("T")[0],
-        status: "draft",
-      });
-    }
-
-    // 7. Ensure an Overdue Client Invoice with Reminders exists
-    const [overdueInv] = await db
-      .select()
-      .from(invoicesTable)
-      .where(eq(invoicesTable.status, "overdue"))
-      .limit(1);
-
-    if (!overdueInv) {
-      await db.insert(invoicesTable).values({
-        projectId: p1Id,
-        invoiceNumber: "INV-2026-0038",
-        clientName: firstProject.clientName || "Sentinel Realty",
-        amount: "1800000",
-        gstin: "27AABCK1234F1Z5",
-        taxRate: "18.00",
-        taxAmount: "324000",
-        totalWithTax: "2124000",
-        invoiceDate: "2026-03-01",
-        dueDate: "2026-04-01",
-        paymentRemindersCount: 2,
-        lastReminderDate: new Date(),
-        reminderNotes: "[15-Apr] Sent formal reminder letter #1 to client Accounts Payable.\n[28-Apr] Telephonic follow-up with VP Commercial, promised clearance by month-end.",
-        status: "overdue",
-      });
-    }
-
-    // 8. Ensure a Paid Client Invoice ready for Bank Reconciliation exists
-    const [paidInv] = await db
-      .select()
-      .from(invoicesTable)
-      .where(and(eq(invoicesTable.status, "paid"), eq(invoicesTable.reconciled, false)))
-      .limit(1);
-
-    if (!paidInv) {
-      await db.insert(invoicesTable).values({
-        projectId: p1Id,
-        invoiceNumber: "INV-2026-0044",
-        clientName: firstProject.clientName || "Sentinel Realty",
-        amount: "1200000",
-        gstin: "27AABCK1234F1Z5",
-        taxRate: "18.00",
-        taxAmount: "216000",
-        totalWithTax: "1416000",
-        invoiceDate: "2026-04-10",
-        dueDate: "2026-05-10",
-        paymentDate: "2026-05-02",
-        paymentReference: "UTR-HDFC-991823719",
-        tdsAmount: "24000",
-        netReceivedAmount: "1392000",
-        reconciled: false,
-        status: "paid",
-      });
-    }
   } catch (err) {
     logger.error({ err }, "ensureTrack1ClientBillingSeed failed");
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 4. TRACK 2: VENDOR INVOICING SEED
+// ─────────────────────────────────────────────────────────────────────────────
 export async function ensureTrack2VendorInvoicingSeed(): Promise<void> {
   try {
-    const [firstProject] = await db.select().from(projectsTable).limit(1);
-    const [secondProject] = await db.select().from(projectsTable).offset(1).limit(1);
-    const [firstUser] = await db.select().from(usersTable).limit(1);
-    const allVendors = await db.select().from(vendorsTable);
+    const [project] = await db.select().from(projectsTable).limit(1);
+    const [user] = await db.select().from(usersTable).limit(1);
+    const vendors = await db.select().from(vendorsTable);
 
-    if (!firstProject || !firstUser || allVendors.length < 2) return;
+    if (!project || !user || vendors.length < 2) return;
+    const p1Id = project.id;
+    const v1 = vendors[0]!;
+    const v2 = vendors[1]!;
 
-    const p1Id = firstProject.id;
-    const p2Id = secondProject ? secondProject.id : p1Id;
-    const today = new Date().toISOString().split("T")[0];
-    const schedDate = new Date(Date.now() + 3 * 86400000).toISOString().split("T")[0];
-    const dueDate30 = new Date(Date.now() + 30 * 86400000).toISOString().split("T")[0];
+    const [matchedInv] = await db
+      .select()
+      .from(vendorInvoicesTable)
+      .where(like(vendorInvoicesTable.invoiceNumber, "VINV-MATCH-%"))
+      .limit(1);
 
-    const v1 = allVendors[0]!; // Aarav Steel
-    const v2 = allVendors[1]!; // Polaris Electricals
-    const v3 = allVendors[2] || v1; // Helios HVAC
-    const v4 = allVendors[3] || v2; // Ridgeline Interiors
-
-    logger.info("Verifying & Seeding Track 2 Vendor Invoicing (AP 3-Way Match) states...");
-
-    // Helper to ensure a dedicated PO for finance matching
-    async function ensureFinPo(
-      poNum: string,
-      desc: string,
-      amt: string,
-      vendId: number,
-      projId: number,
-      grn: string
-    ) {
-      const [existing] = await db
-        .select()
-        .from(purchaseOrdersTable)
-        .where(eq(purchaseOrdersTable.poNumber, poNum))
-        .limit(1);
-
-      if (existing) return existing;
-
-      const [newPo] = await db
-        .insert(purchaseOrdersTable)
-        .values({
-          projectId: projId,
-          vendorId: vendId,
-          poNumber: poNum,
-          description: desc,
-          totalAmount: amt,
-          deliveryDate: today,
-          deliveryDestination: "site",
+    if (!matchedInv) {
+      const [po1] = await insertReturning(db, purchaseOrdersTable, {
+          projectId: p1Id,
+          vendorId: v1.id,
+          poNumber: `PO-FIN-MATCH-${Date.now().toString().slice(-4)}`,
+          description: "High-grade structural steel reinforcement batch",
+          totalAmount: "1240000",
           status: "delivered",
           inspectionStatus: "passed",
-          inspectedAt: new Date(),
-          inspectedById: firstUser.id,
-          inspectionNotes: "Material received at site in full. Quality & quantity verified against DC.",
-          grnNumber: grn,
-          createdById: firstUser.id,
-        })
-        .returning();
+          grnNumber: `GRN-${Date.now().toString().slice(-4)}`,
+          createdById: user.id,
+        });
 
-      return newPo!;
-    }
-
-    const po1 = await ensureFinPo(
-      "PO-FIN-2026-001",
-      "Structural Steel Beams — 12 Tonnes ISMB 300",
-      "960000",
-      v1.id,
-      p1Id,
-      "GRN-2026-0960"
-    );
-
-    const po2 = await ensureFinPo(
-      "PO-FIN-2026-002",
-      "Fire Fighting Valves & Piping Systems",
-      "1450000",
-      v2.id,
-      p1Id,
-      "GRN-2026-1450"
-    );
-
-    const po3 = await ensureFinPo(
-      "PO-FIN-2026-003",
-      "VRV Air Conditioning Units — 8 Units",
-      "2800000",
-      v3.id,
-      p2Id,
-      "GRN-2026-2800"
-    );
-
-    const po4 = await ensureFinPo(
-      "PO-FIN-2026-004",
-      "Acoustic Glass Partition Panels — 4,200 sqft",
-      "1125000",
-      v4.id,
-      p1Id,
-      "GRN-2026-1125"
-    );
-
-    const po5 = await ensureFinPo(
-      "PO-FIN-2026-005",
-      "High Voltage Transformers & Busbars",
-      "1680000",
-      v2.id,
-      p2Id,
-      "GRN-2026-1680"
-    );
-
-    // 1. Stage 1: Received Bill awaiting 3-Way Match
-    const [recInv] = await db
-      .select()
-      .from(vendorInvoicesTable)
-      .where(eq(vendorInvoicesTable.invoiceNumber, "VINV-2026-REC01"))
-      .limit(1);
-
-    if (!recInv) {
-      await db.insert(vendorInvoicesTable).values({
-        projectId: p1Id,
-        vendorId: v1.id,
-        purchaseOrderId: po1.id,
-        invoiceNumber: "VINV-2026-REC01",
-        amount: "960000",
-        poAmount: "960000",
-        grnNumber: po1.grnNumber,
-        status: "received",
-        isMatched: false,
-        invoiceDate: today,
-        dueDate: dueDate30,
-      });
-    }
-
-    // 2. Stage 2: Discrepancy Flagged (Price variance) ready to resolve
-    const [discInv] = await db
-      .select()
-      .from(vendorInvoicesTable)
-      .where(eq(vendorInvoicesTable.invoiceNumber, "VINV-2026-DISC02"))
-      .limit(1);
-
-    if (!discInv) {
-      await db.insert(vendorInvoicesTable).values({
-        projectId: p1Id,
-        vendorId: v2.id,
-        purchaseOrderId: po2.id,
-        invoiceNumber: "VINV-2026-DISC02",
-        amount: "1495000",
-        poAmount: "1450000",
-        grnNumber: po2.grnNumber,
-        status: "discrepancy",
-        isMatched: false,
-        discrepancyType: "price_variance",
-        discrepancyNotes: "Invoiced amount ₹14,95,000 exceeds PO amount ₹14,50,000 by ₹45,000 (unapproved expediting surcharge).",
-        invoiceDate: today,
-        dueDate: dueDate30,
-      });
-    }
-
-    // 3. Stage 3: 3-Way Matched ready for payment approval
-    const [mchInv] = await db
-      .select()
-      .from(vendorInvoicesTable)
-      .where(eq(vendorInvoicesTable.invoiceNumber, "VINV-2026-MCH03"))
-      .limit(1);
-
-    if (!mchInv) {
-      await db.insert(vendorInvoicesTable).values({
-        projectId: p2Id,
-        vendorId: v3.id,
-        purchaseOrderId: po3.id,
-        invoiceNumber: "VINV-2026-MCH03",
-        amount: "2800000",
-        poAmount: "2800000",
-        grnNumber: po3.grnNumber,
-        status: "matched",
-        isMatched: true,
-        matchedAt: new Date(),
-        invoiceDate: today,
-        dueDate: dueDate30,
-      });
-    }
-
-    // 4. Stage 4: Approved for Payment ready to schedule
-    const [appInv] = await db
-      .select()
-      .from(vendorInvoicesTable)
-      .where(eq(vendorInvoicesTable.invoiceNumber, "VINV-2026-APP04"))
-      .limit(1);
-
-    if (!appInv) {
-      await db.insert(vendorInvoicesTable).values({
-        projectId: p1Id,
-        vendorId: v4.id,
-        purchaseOrderId: po4.id,
-        invoiceNumber: "VINV-2026-APP04",
-        amount: "1125000",
-        poAmount: "1125000",
-        grnNumber: po4.grnNumber,
-        status: "approved_for_payment",
-        isMatched: true,
-        matchedAt: new Date(),
-        invoiceDate: today,
-        dueDate: dueDate30,
-      });
-    }
-
-    // 5. Stage 5: Scheduled ready for disbursement
-    const [schInv] = await db
-      .select()
-      .from(vendorInvoicesTable)
-      .where(eq(vendorInvoicesTable.invoiceNumber, "VINV-2026-SCH05"))
-      .limit(1);
-
-    if (!schInv) {
-      await db.insert(vendorInvoicesTable).values({
-        projectId: p2Id,
-        vendorId: v2.id,
-        purchaseOrderId: po5.id,
-        invoiceNumber: "VINV-2026-SCH05",
-        amount: "1680000",
-        poAmount: "1680000",
-        grnNumber: po5.grnNumber,
-        status: "scheduled",
-        isMatched: true,
-        matchedAt: new Date(),
-        scheduledPaymentDate: schedDate,
-        invoiceDate: today,
-        dueDate: dueDate30,
-      });
+      if (po1) {
+        await db.insert(vendorInvoicesTable).values({
+          projectId: p1Id,
+          vendorId: v1.id,
+          purchaseOrderId: po1.id,
+          invoiceNumber: `VINV-MATCH-${Date.now().toString().slice(-4)}`,
+          amount: "1240000",
+          poAmount: "1240000",
+          grnNumber: po1.grnNumber,
+          isMatched: true,
+          matchedAt: new Date(),
+          status: "matched",
+          invoiceDate: new Date().toISOString().split("T")[0],
+          dueDate: new Date(Date.now() + 30 * 86400000).toISOString().split("T")[0],
+        });
+      }
     }
   } catch (err) {
     logger.error({ err }, "ensureTrack2VendorInvoicingSeed failed");
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 5. TRACK 3: PETTY CASH SEED
+// ─────────────────────────────────────────────────────────────────────────────
 export async function ensureTrack3PettyCashSeed(): Promise<void> {
   try {
-    const [firstProject] = await db.select().from(projectsTable).limit(1);
-    const [secondProject] = await db.select().from(projectsTable).offset(1).limit(1);
-    const [thirdProject] = await db.select().from(projectsTable).offset(2).limit(1);
-    const [firstUser] = await db.select().from(usersTable).limit(1);
+    const [project] = await db.select().from(projectsTable).limit(1);
+    if (!project) return;
 
-    if (!firstProject || !firstUser) return;
-
-    const p1Id = firstProject.id;
-    const p2Id = secondProject ? secondProject.id : p1Id;
-    const p3Id = thirdProject ? thirdProject.id : p1Id;
-    const today = new Date().toISOString().split("T")[0];
-
-    logger.info("Verifying & Seeding Track 3 Site Petty Cash & Imprest Float states...");
-
-    // 1. Correct legacy large-ticket expenses mistakenly tagged petty_cash
-    const allExpenses = await db.select().from(expensesTable);
-    for (const e of allExpenses) {
-      if (Number(e.amount) > 50000 && e.paymentMode === "petty_cash") {
-        await db
-          .update(expensesTable)
-          .set({ paymentMode: "bank_transfer" })
-          .where(eq(expensesTable.id, e.id));
-      }
-    }
-
-    // 2. Ensure reasonable Sanctioned Floats on projects
-    if (!firstProject.pettyCashFloat || Number(firstProject.pettyCashFloat) < 50000) {
+    if (!project.pettyCashFloat || Number(project.pettyCashFloat) === 0) {
       await db
         .update(projectsTable)
-        .set({ pettyCashFloat: "50000" })
-        .where(eq(projectsTable.id, p1Id));
-    }
-    if (secondProject && (!secondProject.pettyCashFloat || Number(secondProject.pettyCashFloat) < 75000)) {
-      await db
-        .update(projectsTable)
-        .set({ pettyCashFloat: "75000" })
-        .where(eq(projectsTable.id, p2Id));
-    }
-    if (thirdProject && (!thirdProject.pettyCashFloat || Number(thirdProject.pettyCashFloat) < 40000)) {
-      await db
-        .update(projectsTable)
-        .set({ pettyCashFloat: "40000" })
-        .where(eq(projectsTable.id, p3Id));
-    }
-
-    // 3. Scenario 1: Submitted Spot Material Purchase (Ready for PM Review & Approval)
-    const [subExp] = await db
-      .select()
-      .from(expensesTable)
-      .where(eq(expensesTable.billReferenceNumber, "CM-NF-8821"))
-      .limit(1);
-
-    if (!subExp) {
-      await db.insert(expensesTable).values({
-        projectId: p1Id,
-        description: "20 boxes heavy-duty wedge anchor bolts & masonry drill bits",
-        amount: "4200",
-        category: "materials",
-        expenseDate: today,
-        receiptUrl: "SiteCashMemo_NF8821.jpg",
-        status: "submitted",
-        paymentMode: "petty_cash",
-        vendorOrShopName: "National Fasteners & Tool Store, MIDC",
-        billReferenceNumber: "CM-NF-8821",
-        materialName: "Hilti Wedge Anchor Bolts 12x100mm",
-        materialQuantity: "20",
-        materialUnit: "box",
-        creditedToInventory: true,
-        submittedById: firstUser.id,
-      });
-
-      // Also ensure the material is reflected in site materials
-      const [existingMat] = await db
-        .select()
-        .from(materialsTable)
-        .where(
-          and(
-            eq(materialsTable.projectId, p1Id),
-            eq(materialsTable.name, "Hilti Wedge Anchor Bolts 12x100mm"),
-          ),
-        )
-        .limit(1);
-
-      if (!existingMat) {
-        await db.insert(materialsTable).values({
-          projectId: p1Id,
-          name: "Hilti Wedge Anchor Bolts 12x100mm",
-          unit: "box",
-          locationType: "site",
-          locationName: "Site Emergency Store",
-          quantityOnHand: "20",
-          quantityCommitted: "0",
-          quantityConsumed: "0",
-          minimumStock: "5",
-          reorderLevel: "3",
-          unitCost: "210",
-        });
-      }
-    }
-
-    // 4. Scenario 2: Approved Standby Generator Fuel (Ready for Float Settlement)
-    const [appExp] = await db
-      .select()
-      .from(expensesTable)
-      .where(eq(expensesTable.billReferenceNumber, "IOC-PUN-0912"))
-      .limit(1);
-
-    if (!appExp) {
-      await db.insert(expensesTable).values({
-        projectId: p2Id,
-        description: "Emergency 40L diesel for standby tower crane generator during power outage",
-        amount: "3840",
-        category: "fuel",
-        expenseDate: today,
-        receiptUrl: "DieselReceipt_IOC0912.jpg",
-        status: "approved",
-        paymentMode: "petty_cash",
-        vendorOrShopName: "Indian Oil Corporation Outlet #44",
-        billReferenceNumber: "IOC-PUN-0912",
-        materialName: "Diesel Fuel",
-        materialQuantity: "40",
-        materialUnit: "liter",
-        creditedToInventory: false,
-        submittedById: firstUser.id,
-        approvedById: firstUser.id,
-        approvedAt: new Date(),
-      });
-    }
-
-    // 5. Scenario 3: Settled Emergency Foundation Honeycombing Repair
-    const [setExp] = await db
-      .select()
-      .from(expensesTable)
-      .where(eq(expensesTable.billReferenceNumber, "CM-9941"))
-      .limit(1);
-
-    if (!setExp) {
-      await db.insert(expensesTable).values({
-        projectId: p1Id,
-        description: "15 emergency bags cement for foundation honeycombing repair",
-        amount: "5700",
-        category: "materials",
-        expenseDate: today,
-        receiptUrl: "SiteCashMemo_CM9941.jpg",
-        status: "settled",
-        paymentMode: "petty_cash",
-        vendorOrShopName: "MIDC Bhosari Building Materials",
-        billReferenceNumber: "CM-9941",
-        materialName: "Cement — OPC 53 grade",
-        materialQuantity: "15",
-        materialUnit: "bag",
-        creditedToInventory: true,
-        submittedById: firstUser.id,
-        approvedById: firstUser.id,
-        approvedAt: new Date(),
-        settledAt: new Date(),
-        settlementReference: "FLOAT-RECON-NOV-01",
-      });
-    }
-
-    // 6. Scenario 4: Out-of-pocket Reimbursable Expense
-    const [reimExp] = await db
-      .select()
-      .from(expensesTable)
-      .where(eq(expensesTable.billReferenceNumber, "AWB-BLR-8921"))
-      .limit(1);
-
-    if (!reimExp) {
-      await db.insert(expensesTable).values({
-        projectId: p3Id,
-        description: "Courier charges for architectural blueprints to client HQ",
-        amount: "850",
-        category: "tools",
-        expenseDate: today,
-        receiptUrl: "BlueDart_AWB8921.jpg",
-        status: "submitted",
-        paymentMode: "personal_reimbursement",
-        vendorOrShopName: "Blue Dart Express Ltd",
-        billReferenceNumber: "AWB-BLR-8921",
-        creditedToInventory: false,
-        submittedById: firstUser.id,
-      });
+        .set({ pettyCashFloat: "50000.00" })
+        .where(eq(projectsTable.id, project.id));
     }
   } catch (err) {
     logger.error({ err }, "ensureTrack3PettyCashSeed failed");
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 6. PROCUREMENT FLOW SEED
+// ─────────────────────────────────────────────────────────────────────────────
 export async function ensureProcurementFlowSeed(): Promise<void> {
   try {
-    const [firstProject] = await db.select().from(projectsTable).limit(1);
-    const [secondProject] = await db.select().from(projectsTable).offset(1).limit(1);
-    const [firstUser] = await db.select().from(usersTable).limit(1);
+    const [project] = await db.select().from(projectsTable).limit(1);
+    const [user] = await db.select().from(usersTable).limit(1);
     const allVendors = await db.select().from(vendorsTable);
 
-    logger.info({ p1: firstProject?.id, u: firstUser?.id, vCount: allVendors.length }, "ensureProcurementFlowSeed check");
+    if (!project || !user || allVendors.length < 2) return;
+    const p1Id = project.id;
 
-    if (!firstProject || !firstUser || allVendors.length < 2) return;
-
-    const p1Id = firstProject.id;
-    const p2Id = secondProject ? secondProject.id : p1Id;
-    const v1Id = allVendors[0]!.id;
-    const v2Id = allVendors[1]!.id;
-    const v3Id = allVendors[2] ? allVendors[2]!.id : v1Id;
-
-    // 1. Pending Material Requests
     const [pendingMr] = await db
       .select()
       .from(materialRequestsTable)
-      .where(eq(materialRequestsTable.status, "pending"))
+      .where(like(materialRequestsTable.title, "Modular acoustic ceiling tiles%"))
       .limit(1);
 
     if (!pendingMr) {
-      logger.info("Seeding pending Material Requests for testing approval & rejection...");
+      logger.info("Seeding pending Material Requests for testing approval...");
       await db.insert(materialRequestsTable).values([
         {
           projectId: p1Id,
-          title: "Basement Epoxy Flooring — 4,500 sqft",
-          description: "Anti-skid industrial epoxy coating for basement parking ramp & driveways. Needs urgent dispatch.",
-          quantity: "4500",
+          title: "Modular acoustic ceiling tiles 600x600 — 800 sqft",
+          description: "Armstrong mineral fiber tiles for 3rd floor conference rooms.",
+          quantity: "800",
           unit: "sqft",
           status: "pending",
           priority: "high",
           requiredByDate: "2026-05-25",
           siteStockAtRequest: "0",
           warehouseStockAtRequest: "0",
-          toProcureQuantity: "4500",
-          createdById: firstUser.id,
-        },
-        {
-          projectId: p2Id,
-          title: "LED Panel Lights 2x2 — 350 Nos",
-          description: "40W warm white modular ceiling lights for office cafeteria & breakout zone.",
-          quantity: "350",
-          unit: "Nos",
-          status: "pending",
-          priority: "medium",
-          requiredByDate: "2026-06-02",
-          siteStockAtRequest: "0",
-          warehouseStockAtRequest: "50",
-          toProcureQuantity: "300",
-          createdById: firstUser.id,
+          toProcureQuantity: "800",
+          createdById: user.id,
         },
       ]);
-    }
-
-    // 2. Rejected Material Request
-    const [rejectedMr] = await db
-      .select()
-      .from(materialRequestsTable)
-      .where(eq(materialRequestsTable.status, "rejected"))
-      .limit(1);
-
-    if (!rejectedMr) {
-      await db.insert(materialRequestsTable).values({
-        projectId: p1Id,
-        title: "Diesel Generator 125 kVA Rental",
-        description: "Temporary backup generator for Tower B night shift.",
-        quantity: "1",
-        unit: "Nos",
-        status: "rejected",
-        priority: "low",
-        rejectionReason: "Sufficient power load sanctioned by local grid; rental generator rejected by project manager.",
-        createdById: firstUser.id,
-      });
-    }
-
-    // 3. RFQ with quotes received (Comparative Statement ready for evaluation)
-    const [quotesReceivedRfq] = await db
-      .select()
-      .from(rfqsTable)
-      .where(eq(rfqsTable.status, "quotes_received"))
-      .limit(1);
-
-    if (!quotesReceivedRfq) {
-      logger.info("Seeding RFQ with competitive vendor quotes for Comparative Statement testing...");
-      const [newRfq] = await db
-        .insert(rfqsTable)
-        .values({
-          projectId: p1Id,
-          title: "Acoustic Ceiling Tiles — 8,500 sqft",
-          description: "Mineral fiber 600x600 ceiling panels with NRC 0.70 rating for conference floor.",
-          status: "quotes_received",
-          deadlineDate: "2026-05-30",
-          termsAndConditions: "F.O.R Site delivery, unblemished packaging, 100% replacement warranty on transit damage.",
-          invitedVendorIds: JSON.stringify([v1Id, v2Id, v3Id]),
-          createdById: firstUser.id,
-        })
-        .returning();
-
-      if (newRfq) {
-        await db.insert(quotationsTable).values([
-          {
-            rfqId: newRfq.id,
-            vendorId: v2Id,
-            amount: "722500",
-            unitPrice: "85",
-            taxAmount: "130050",
-            freightCharges: "15000",
-            deliveryDays: 18,
-            paymentTerms: "30 Days Net",
-            notes: "L1 lowest bid. 10-year surface guarantee against sagging.",
-            isSelected: false,
-          },
-          {
-            rfqId: newRfq.id,
-            vendorId: v1Id,
-            amount: "765000",
-            unitPrice: "90",
-            taxAmount: "137700",
-            freightCharges: "12000",
-            deliveryDays: 14,
-            paymentTerms: "50% Advance, 50% on Delivery",
-            notes: "Includes standard accessories and perimeter trim channels.",
-            isSelected: false,
-          },
-          {
-            rfqId: newRfq.id,
-            vendorId: v3Id,
-            amount: "785000",
-            unitPrice: "92",
-            taxAmount: "141300",
-            freightCharges: "10000",
-            deliveryDays: 8,
-            paymentTerms: "Immediate NEFT on delivery",
-            notes: "Premium German brand, fastest 8-day delivery from regional depot.",
-            isSelected: false,
-          },
-        ]);
-      }
-    }
-
-    // 4. Draft RFQ ready to send
-    const [draftRfq] = await db
-      .select()
-      .from(rfqsTable)
-      .where(eq(rfqsTable.status, "draft"))
-      .limit(1);
-
-    if (!draftRfq) {
-      await db.insert(rfqsTable).values({
-        projectId: p2Id,
-        title: "Fire Hydrant Landing Valves & Flow Sensors",
-        description: "Gunmetal landing valves with instantaneous coupling and dual flow switches.",
-        status: "draft",
-        deadlineDate: "2026-06-10",
-        createdById: firstUser.id,
-      });
-    }
-
-    // 5. PO in 'issued' (waiting for acknowledgment)
-    const [issuedPo] = await db
-      .select()
-      .from(purchaseOrdersTable)
-      .where(eq(purchaseOrdersTable.status, "issued"))
-      .limit(1);
-
-    if (!issuedPo) {
-      logger.info("Seeding issued PO awaiting vendor acknowledgment...");
-      await db.insert(purchaseOrdersTable).values({
-        projectId: p1Id,
-        vendorId: v1Id,
-        poNumber: "PO-SEN-2026-021",
-        description: "Plumbing CPVC pipes & high-pressure fittings",
-        totalAmount: "345000",
-        deliveryDate: "2026-05-28",
-        status: "issued",
-        inspectionStatus: "pending",
-        createdById: firstUser.id,
-      });
-    }
-
-    // 6. PO in 'in_transit' (with transporter & follow-up log)
-    const [inTransitPo] = await db
-      .select()
-      .from(purchaseOrdersTable)
-      .where(eq(purchaseOrdersTable.status, "in_transit"))
-      .limit(1);
-
-    if (!inTransitPo) {
-      logger.info("Seeding in-transit PO with tracking details...");
-      await db.insert(purchaseOrdersTable).values({
-        projectId: p1Id,
-        vendorId: v2Id,
-        poNumber: "PO-SEN-2026-018",
-        description: "Modular electrical distribution panels & main switchboards",
-        totalAmount: "520000",
-        deliveryDate: "2026-05-20",
-        status: "in_transit",
-        inspectionStatus: "pending",
-        transporterName: "Gati KWE Express",
-        trackingNumber: "GATI-8829104",
-        followUpCount: 2,
-        followUpNotes: "[18-May] Spoke with dispatch desk, truck departed Bhiwandi hub.\n[19-May] Driver confirmed passing toll plaza, expected arrival tomorrow 10 AM.",
-        createdById: firstUser.id,
-      });
-    }
-
-    // 7. PO in 'rejected_and_returned' (QC Failed, showing replacement re-order flow)
-    const [rejectedPo] = await db
-      .select()
-      .from(purchaseOrdersTable)
-      .where(eq(purchaseOrdersTable.status, "rejected_and_returned"))
-      .limit(1);
-
-    if (!rejectedPo) {
-      logger.info("Seeding QC Rejected PO to test replacement RFQ flow...");
-      await db.insert(purchaseOrdersTable).values({
-        projectId: p2Id,
-        vendorId: v1Id,
-        poNumber: "PO-CTY-2026-016",
-        description: "Italian Marble Slabs 18mm — 600 sqft",
-        totalAmount: "480000",
-        deliveryDate: "2026-05-12",
-        status: "rejected_and_returned",
-        inspectionStatus: "failed",
-        inspectionNotes: "QC Failed: 28% slabs delivered with edge chipping and hairline fractures. Lot rejected and returned to vendor. Replacement RFQ required.",
-        createdById: firstUser.id,
-      });
-    }
-
-    // 8. Stock Deficit Material (Stock below reorder level)
-    const [deficitMat] = await db
-      .select()
-      .from(materialsTable)
-      .where(eq(materialsTable.name, "Fire Rated Door Hardware Kits"))
-      .limit(1);
-
-    if (!deficitMat) {
-      logger.info("Seeding material with deficit to test low-stock matrix warnings...");
-      await db.insert(materialsTable).values({
-        projectId: p1Id,
-        name: "Fire Rated Door Hardware Kits",
-        unit: "Sets",
-        locationType: "site",
-        locationName: "Hinjewadi Tech Park Site Store",
-        quantityOnHand: "4",
-        quantityCommitted: "0",
-        quantityConsumed: "20",
-        minimumStock: "25",
-        reorderLevel: "20",
-        unitCost: "4500",
-      });
     }
   } catch (err) {
     logger.error({ err }, "ensureProcurementFlowSeed failed");
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 7. PRE-CONSTRUCTION & SALES (LEADS) SEED
+// ─────────────────────────────────────────────────────────────────────────────
 export async function ensurePreConstructionSeed(): Promise<void> {
   try {
     const users = await db.select().from(usersTable);
@@ -1199,19 +509,21 @@ export async function ensurePreConstructionSeed(): Promise<void> {
     const pm = users.find((u) => u.roles?.includes("project_manager")) || users[0]!;
     const eng = users.find((u) => u.roles?.includes("engineer")) || users[0]!;
 
+    const [project] = await db.select().from(projectsTable).limit(1);
+    if (!project) return;
+    const p1Id = project.id;
+
     logger.info("Verifying & Seeding Pre-Construction & Sales (Leads) pipeline...");
 
     // 0. Stage: Lead Intake (lead_creation) — Lead: Harshvardhan Singhania
     const [existingIntakeLead] = await db
       .select()
       .from(leadsTable)
-      .where(and(eq(leadsTable.stage, "lead_creation"), eq(leadsTable.status, "new")))
+      .where(eq(leadsTable.leadNumber, "LD-2026-INTAKE"))
       .limit(1);
 
     if (!existingIntakeLead) {
-      const [newIntake] = await db
-        .insert(leadsTable)
-        .values({
+      const [newIntake] = await insertReturning(db, leadsTable, {
           leadNumber: "LD-2026-INTAKE",
           customerName: "Harshvardhan Singhania",
           company: "Singhania Logistics Parks",
@@ -1227,168 +539,20 @@ export async function ensurePreConstructionSeed(): Promise<void> {
           ownerId: pm.id,
           expectedClosureDate: "2026-10-15",
           notes: "320,000 sqft warehouse with heavy floor slab loading requirement (8 MT/sqm) and integrated fire sprinkler matrix.",
-        })
-        .returning();
+        });
 
-      await db.insert(leadActivitiesTable).values({
-        leadId: newIntake!.id,
-        activityType: "call",
-        title: "Inbound RFP intake call with Singhania team",
-        description: "Discussed engineering feasibility of 14m clear height and rapid dock-leveler installation schedule.",
-        createdById: pm.id,
-      });
-    }
-
-    // 1. Stage: Drawings (Design & Drawings Approval) — Lead: Vikramaditya Oberoi
-    const [existingDrawLead] = await db
-      .select()
-      .from(leadsTable)
-      .where(eq(leadsTable.leadNumber, "LD-2026-DRAWINGS"))
-      .limit(1);
-
-    if (!existingDrawLead) {
-      const [newDrawLead] = await db
-        .insert(leadsTable)
-        .values({
-          leadNumber: "LD-2026-DRAWINGS",
-          customerName: "Vikramaditya Oberoi",
-          company: "Oberoi Luxury Hotels & Residences",
-          contactEmail: "v.oberoi@oberoihotels.in",
-          contactPhone: "+91 98200 88990",
-          projectType: "Luxury Penthouse & Club Fitout",
-          location: "Worli Sea Face, Mumbai",
-          budgetEstimate: "42000000",
-          leadSource: "Architect Referral",
-          status: "qualified",
-          stage: "drawings",
-          priority: "high",
-          ownerId: pm.id,
-          expectedClosureDate: "2026-07-15",
-          notes: "Super-luxury fitout with Italian statuario marble, acoustic private cinema, and sea-view terrace lounge.",
-        })
-        .returning();
-      const drawingLeadId = newDrawLead!.id;
-
-      await db.insert(leadActivitiesTable).values([
-        {
-          leadId: drawingLeadId,
-          activityType: "meeting",
-          title: "Design kick-off meeting with Oberoi architects",
-          description: "Aligned on material finishes schedule, moodboard concepts, and structural acoustic loads.",
-          createdById: pm.id,
-        },
-        {
-          leadId: drawingLeadId,
+      if (newIntake) {
+        await db.insert(leadActivitiesTable).values({
+          leadId: newIntake.id,
           activityType: "call",
-          title: "Follow-up on MEP spatial coordination",
-          description: "Discussed VRV condenser placement on the service terrace with MEP consultants.",
-          createdById: eng.id,
-        },
-      ]);
-
-      await db.insert(siteVisitsTable).values({
-        leadId: drawingLeadId,
-        visitDate: "2026-05-02",
-        visitTime: "11:00",
-        engineerId: eng.id,
-        siteAddress: "Sea Face Enclave, Worli, Mumbai 400018",
-        latitude: 19.0176,
-        longitude: 72.8151,
-        measurements: "7,800 sqft duplex interior + 2,400 sqft terrace deck.",
-        observations: "Core slab structure in sound condition; waterproofing on terrace deck verified. Elevator lobby requires special acoustic dampening.",
-        status: "completed",
-      });
-
-      await db.insert(drawingsTable).values([
-        {
-          leadId: drawingLeadId,
-          fileName: "Oberoi_Worli_Architectural_FloorPlan_Rev2.dwg",
-          fileType: "application/dwg",
-          fileSize: 4250000,
-          version: 2,
-          status: "submitted",
-          reviewerComments: "Under client review — verify emergency corridor width per local fire safety bye-laws.",
-          uploadedById: eng.id,
-        },
-        {
-          leadId: drawingLeadId,
-          fileName: "Oberoi_Worli_MEP_Combined_Services_Rev1.pdf",
-          fileType: "application/pdf",
-          fileSize: 3100000,
-          version: 1,
-          status: "approved",
-          reviewerComments: "Approved by MEP principal consultant. Ready to proceed to BOQ estimation.",
-          uploadedById: eng.id,
-          reviewedById: pm.id,
-        },
-        {
-          leadId: drawingLeadId,
-          fileName: "Oberoi_Acoustic_Club_Cinema_3D_Render_v1.pdf",
-          fileType: "application/pdf",
-          fileSize: 8400000,
-          version: 1,
-          status: "draft",
-          reviewerComments: "Concept renders for client styling approval.",
-          uploadedById: eng.id,
-        },
-      ]);
-    }
-
-    // 2. Stage: Negotiation — Lead 4 (Asha Healthcare): Ensure approved BOQ exists
-    const [lead4] = await db.select().from(leadsTable).where(eq(leadsTable.id, 4)).limit(1);
-    if (lead4) {
-      const [existingBoq4] = await db.select().from(boqsTable).where(eq(boqsTable.leadId, lead4.id)).limit(1);
-      if (!existingBoq4) {
-        const [boq4] = await db
-          .insert(boqsTable)
-          .values({
-            leadId: lead4.id,
-            version: 1,
-            status: "approved",
-            createdById: pm.id,
-            approvedById: admin.id,
-          })
-          .returning();
-
-        const boq4Items = [
-          { name: "Medical Gas Pipeline System & Manifold", cat: "MEP Medical", qty: 1, unit: "lot", up: 16500000, tax: 18, margin: 15 },
-          { name: "Cleanroom Modular Wall Cladding & Ceilings", cat: "Interiors", qty: 12500, unit: "sqft", up: 1150, tax: 18, margin: 12 },
-          { name: "Antibacterial Vinyl Seamless Flooring", cat: "Finishes", qty: 14200, unit: "sqft", up: 260, tax: 18, margin: 10 },
-          { name: "AHU with HEPA Filtration & Laminar Flow", cat: "HVAC", qty: 6, unit: "units", up: 1250000, tax: 18, margin: 14 },
-        ];
-
-        let sub = 0, taxT = 0, marT = 0;
-        for (let i = 0; i < boq4Items.length; i++) {
-          const it = boq4Items[i]!;
-          const base = it.qty * it.up;
-          const tax = (base * it.tax) / 100;
-          const mar = (base * it.margin) / 100;
-          sub += base;
-          taxT += tax;
-          marT += mar;
-          await db.insert(boqItemsTable).values({
-            boqId: boq4!.id,
-            itemName: it.name,
-            category: it.cat,
-            quantity: String(it.qty),
-            unit: it.unit,
-            unitPrice: String(it.up),
-            taxPercent: String(it.tax),
-            marginPercent: String(it.margin),
-            totalPrice: (base + tax + mar).toFixed(2),
-            sortOrder: i,
-          });
-        }
-        await db.update(boqsTable).set({
-          subtotal: sub.toFixed(2),
-          taxTotal: taxT.toFixed(2),
-          marginTotal: marT.toFixed(2),
-          grandTotal: (sub + taxT + marT).toFixed(2),
-        }).where(eq(boqsTable.id, boq4!.id));
+          title: "Inbound RFP intake call with Singhania team",
+          description: "Discussed engineering feasibility of 14m clear height and rapid dock-leveler installation schedule.",
+          createdById: pm.id,
+        });
       }
     }
 
-    // 3. Stage: Won & Converted Project — Lead: Deepak Mittal / FinTech Ventures Hub
+    // 1. Stage: Won & Converted Project — Lead: Sentinel Realty / Sentinel Tech Park
     const [existingWonLead] = await db
       .select()
       .from(leadsTable)
@@ -1396,349 +560,212 @@ export async function ensurePreConstructionSeed(): Promise<void> {
       .limit(1);
 
     if (!existingWonLead) {
-      let wonProjId: number;
-      const [existingProject] = await db
-        .select()
-        .from(projectsTable)
-        .where(eq(projectsTable.name, "FinTech Ventures Hub — Hitec City"))
-        .limit(1);
-
-      if (existingProject) {
-        wonProjId = existingProject.id;
-      } else {
-        const [newProj] = await db
-          .insert(projectsTable)
-          .values({
-            name: "FinTech Ventures Hub — Hitec City",
-            type: "Commercial Fit-out",
-            location: "Hitec City, Hyderabad",
-            clientName: "FinTech Ventures Hub",
-            startDate: "2026-04-01",
-            endDate: "2026-11-30",
-            budget: "64500000",
-            description: "Converted from won lead LD-2026-WON. 45,000 sqft Grade-A tech workspace.",
-            status: "planning",
-            progress: 10,
-            teamSize: 24,
-            createdById: admin.id,
-          })
-          .returning();
-        wonProjId = newProj!.id;
-
-        await db.insert(stakeholdersTable).values({
-          projectId: wonProjId,
-          name: "Deepak Mittal",
-          email: "deepak.mittal@fintechhub.in",
-          phone: "+91 97110 55443",
-          organization: "FinTech Ventures Hub",
-          role: "Client",
-          accessLevel: "read",
+      const [wonLead] = await insertReturning(db, leadsTable, {
+          leadNumber: "LD-2026-WON",
+          customerName: "Girish Kulkarni",
+          company: "Sentinel Realty Pvt Ltd",
+          contactEmail: "g.kulkarni@sentinelrealty.in",
+          contactPhone: "+91 98201 55667",
+          projectType: "Commercial Fit-out",
+          location: "Hinjewadi Phase 1, Pune, Maharashtra",
+          budgetEstimate: "62000000",
+          leadSource: "Enterprise Direct",
+          status: "won",
+          stage: "won",
+          priority: "urgent",
+          ownerId: pm.id,
+          expectedClosureDate: "2026-01-10",
+          wonProjectId: p1Id,
+          notes: "Successfully converted enterprise RFP. Awarded full commercial fit-out contract for Sentinel Tech Park Phase 2.",
         });
 
-        const budgetCategories = [
-          { code: "BOQ-001", cat: "Civil & Drywall Partitions", amt: "18500000" },
-          { code: "BOQ-002", cat: "Electrical & Data Networking", amt: "21000000" },
-          { code: "BOQ-003", cat: "HVAC & Air Management", amt: "14200000" },
-          { code: "BOQ-004", cat: "Acoustic Ceilings & Finishes", amt: "10800000" },
-        ];
-        for (const b of budgetCategories) {
-          await db.insert(budgetItemsTable).values({
-            projectId: wonProjId,
-            costCode: b.code,
-            description: b.cat,
-            budgeted: b.amt,
-            actual: "0",
-            committed: "0",
-          });
-        }
-
-        const wonLifecycle = [
-          { title: "Contract signing & mobilization", phase: "Initiation", days: 7, offset: 0 },
-          { title: "Statutory clearances & fire NOC submission", phase: "Planning", days: 21, offset: 7 },
-          { title: "Detailed GFC Drawings & MEP submittals", phase: "Planning", days: 30, offset: 14 },
-          { title: "Procurement of HVAC chillers & panels", phase: "Procurement", days: 45, offset: 28 },
-          { title: "Electrical conduiting & drywall framing", phase: "Execution", days: 60, offset: 45 },
-          { title: "Modular workstations & acoustic ceiling install", phase: "Execution", days: 45, offset: 90 },
-          { title: "Integrated testing & client snagging", phase: "Closeout", days: 14, offset: 135 },
-          { title: "Client final handover & DLP inception", phase: "Closeout", days: 7, offset: 150 },
-        ];
-        const baseDate = new Date("2026-04-01T00:00:00.000Z");
-        for (const t of wonLifecycle) {
-          const sDate = new Date(baseDate);
-          sDate.setUTCDate(sDate.getUTCDate() + t.offset);
-          const eDate = new Date(sDate);
-          eDate.setUTCDate(eDate.getUTCDate() + t.days);
-          await db.insert(tasksTable).values({
-            projectId: wonProjId,
-            title: t.title,
-            description: `[${t.phase}] ${t.title}`,
-            startDate: sDate.toISOString().slice(0, 10),
-            endDate: eDate.toISOString().slice(0, 10),
-            priority: "medium",
-            status: t.offset === 0 ? "in_progress" : "todo",
-            progress: t.offset === 0 ? 80 : 0,
+      if (wonLead) {
+        await db.insert(leadActivitiesTable).values([
+          {
+            leadId: wonLead.id,
+            activityType: "meeting",
+            title: "Contract award & LOI handover meeting",
+            description: "Sentinel leadership handed over formal Letter of Intent (LOI) and initial mobilization token.",
             createdById: admin.id,
-          });
-        }
+          },
+          {
+            leadId: wonLead.id,
+            activityType: "note",
+            title: "Project conversion executed",
+            description: `Lead converted to live construction project Sentinel Tech Park — Phase 2 (ID: ${p1Id}).`,
+            createdById: pm.id,
+          },
+        ]);
+
+        await db.insert(siteVisitsTable).values({
+          leadId: wonLead.id,
+          visitDate: "2025-12-18",
+          visitTime: "10:30",
+          engineerId: eng.id,
+          siteAddress: "Plot 42, Hinjewadi Phase 1, Pune 411057",
+          latitude: 18.5913,
+          longitude: 73.7389,
+          measurements: "180,000 sqft across 4 floor plates. Clear ceiling height 3.85m.",
+          observations: "Bare shell structure ready. MEP riser shafts identified and accessible.",
+          status: "completed",
+        });
+
+        await db.insert(drawingsTable).values([
+          {
+            leadId: wonLead.id,
+            fileName: "Sentinel_Architectural_FloorPlan_v2.dwg",
+            fileType: "application/dwg",
+            fileSize: 4850000,
+            version: 2,
+            status: "approved",
+            reviewerComments: "Approved by client architect Studio Morph.",
+            uploadedById: eng.id,
+            reviewedById: pm.id,
+          },
+          {
+            leadId: wonLead.id,
+            fileName: "Sentinel_MEP_Schematic_Approved.pdf",
+            fileType: "application/pdf",
+            fileSize: 3200000,
+            version: 1,
+            status: "approved",
+            reviewerComments: "Approved by fire safety & MEP consultants.",
+            uploadedById: eng.id,
+            reviewedById: pm.id,
+          },
+        ]);
       }
-
-      const [wonLead] = await db
-        .insert(leadsTable)
-        .values({
-          leadNumber: "LD-2026-WON",
-          customerName: "Deepak Mittal",
-          company: "FinTech Ventures Hub",
-          contactEmail: "deepak.mittal@fintechhub.in",
-          contactPhone: "+91 97110 55443",
-          projectType: "Commercial Tech Park Fit-out",
-          location: "Hitec City, Hyderabad",
-          budgetEstimate: "65000000",
-          leadSource: "Client Referral",
-          status: "won",
-          stage: "finalization",
-          priority: "high",
-          ownerId: pm.id,
-          expectedClosureDate: "2026-04-15",
-          wonProjectId: wonProjId,
-          notes: "Won after 2 competitive rounds. Converted to project 'FinTech Ventures Hub — Hitec City'.",
-        })
-        .returning();
-
-      const [wonBoq] = await db
-        .insert(boqsTable)
-        .values({
-          leadId: wonLead!.id,
-          version: 1,
-          status: "approved",
-          subtotal: "52000000",
-          taxTotal: "7800000",
-          marginTotal: "4700000",
-          grandTotal: "64500000",
-          createdById: pm.id,
-          approvedById: admin.id,
-        })
-        .returning();
-
-      await db.insert(boqItemsTable).values([
-        {
-          boqId: wonBoq!.id,
-          itemName: "Civil partitions & acoustic drywall",
-          category: "Civil",
-          quantity: "45000",
-          unit: "sqft",
-          unitPrice: "410",
-          taxPercent: "18",
-          marginPercent: "10",
-          totalPrice: "23706000",
-          sortOrder: 0,
-        },
-        {
-          boqId: wonBoq!.id,
-          itemName: "MEP Electrical, UPS & High-Density Data",
-          category: "MEP",
-          quantity: "1",
-          unit: "lot",
-          unitPrice: "21000000",
-          taxPercent: "18",
-          marginPercent: "12",
-          totalPrice: "27300000",
-          sortOrder: 1,
-        },
-        {
-          boqId: wonBoq!.id,
-          itemName: "HVAC Precision Cooling & Fresh Air Ducts",
-          category: "HVAC",
-          quantity: "1",
-          unit: "lot",
-          unitPrice: "12500000",
-          taxPercent: "18",
-          marginPercent: "11",
-          totalPrice: "16125000",
-          sortOrder: 2,
-        },
-      ]);
-
-      await db.insert(negotiationsTable).values([
-        {
-          leadId: wonLead!.id,
-          roundNumber: 1,
-          revisedAmount: "66000000",
-          discountPercent: "4.50",
-          status: "approved",
-          requiresApproval: false,
-          notes: "Initial discount counter-offer approved.",
-          createdById: pm.id,
-          approvedById: admin.id,
-        },
-        {
-          leadId: wonLead!.id,
-          roundNumber: 2,
-          revisedAmount: "64500000",
-          discountPercent: "6.80",
-          status: "approved",
-          requiresApproval: false,
-          notes: "Final contract terms locked; lead won.",
-          createdById: pm.id,
-          approvedById: admin.id,
-        },
-      ]);
     }
   } catch (err) {
     logger.error({ err }, "ensurePreConstructionSeed failed");
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 8. ROLES & COMPANY SETTINGS SEED
+// ─────────────────────────────────────────────────────────────────────────────
 async function ensureRolesAndCompanySeed(): Promise<void> {
   try {
-    // 1. All 10 System Roles Definition
-    const SYSTEM_ROLES = [
-      {
-        key: "admin",
-        name: "Administrator",
-        description: "Full system administration, settings configuration, user management, and financial authorization.",
-        isSystem: true,
-        permissions: [
-          "leads:view", "leads:create", "leads:edit", "boq:manage", "leads:convert",
-          "projects:view", "projects:manage", "tasks:manage", "dpr:create", "field:muster", "field:snags", "drawings:manage",
-          "procurement:requests", "procurement:approve_mr", "procurement:rfq_quotes", "procurement:po", "store:grn", "store:issue", "stock:view", "stock:transfer",
-          "finance:ar_view", "finance:ar_manage", "subcontractor:claims", "finance:ap_view", "finance:ap_manage", "finance:petty_cash", "finance:instruments",
-          "users:manage", "roles:manage", "company:configure", "audit:view"
-        ],
-      },
-      {
-        key: "project_manager",
-        name: "Project Manager",
-        description: "Site execution, project scheduling, task assignments, DPRs, material approvals, and RA bill verification.",
-        isSystem: true,
-        permissions: [
-          "leads:view",
-          "projects:view", "projects:manage", "tasks:manage", "dpr:create", "field:muster", "field:snags", "drawings:manage",
-          "procurement:requests", "procurement:approve_mr", "stock:view", "stock:transfer",
-          "finance:ar_view", "finance:ar_manage", "subcontractor:claims", "finance:petty_cash"
-        ],
-      },
-      {
-        key: "engineer",
-        name: "Site Engineer",
-        description: "On-site quality supervision, daily progress logging (DPR), material requests, and technical drawing reviews.",
-        isSystem: true,
-        permissions: [
-          "projects:view", "tasks:manage", "dpr:create", "field:snags", "drawings:manage",
-          "procurement:requests", "stock:view", "finance:petty_cash"
-        ],
-      },
-      {
-        key: "supervisor",
-        name: "Site Supervisor / Foreman",
-        description: "Direct field gang management, trade muster attendance, daily work execution logging, snag capture, and site consumable indents.",
-        isSystem: true,
-        permissions: [
-          "projects:view", "tasks:manage", "dpr:create", "field:muster", "field:snags", "drawings:manage",
-          "procurement:requests", "stock:view"
-        ],
-      },
-      {
-        key: "storekeeper",
-        name: "Storekeeper / Material Controller",
-        description: "Site store operations, physical goods receipt note (GRN), delivery challan inspection, material issue to trade gangs, and stock balance tracking.",
-        isSystem: true,
-        permissions: [
-          "projects:view", "procurement:requests", "procurement:po", "store:grn", "store:issue",
-          "stock:view", "stock:transfer", "drawings:manage"
-        ],
-      },
-      {
-        key: "subcontractor",
-        name: "Subcontractor / Trade Partner",
-        description: "Assigned subcontract work packages, joint measurement claims submission, certified work quantities, and subcontractor RA bills.",
-        isSystem: true,
-        permissions: [
-          "projects:view", "tasks:manage", "drawings:manage", "subcontractor:claims", "finance:ar_view"
-        ],
-      },
-      {
-        key: "accountant",
-        name: "Accountant / Finance Officer",
-        description: "Client billing (AR), vendor invoice verification (AP 3-way match), petty cash floats, and bank guarantees.",
-        isSystem: true,
-        permissions: [
-          "projects:view",
-          "finance:ar_view", "finance:ar_manage", "finance:ap_view", "finance:ap_manage", "finance:petty_cash", "finance:instruments"
-        ],
-      },
-      {
-        key: "procurement_officer",
-        name: "Procurement Officer",
-        description: "Material requisition approvals, RFQs, vendor quote comparison, PO issuance, and warehouse stock tracking.",
-        isSystem: true,
-        permissions: [
-          "projects:view",
-          "procurement:requests", "procurement:approve_mr", "procurement:rfq_quotes", "procurement:po", "store:grn", "store:issue", "stock:view", "stock:transfer"
-        ],
-      },
-      {
-        key: "sales_manager",
-        name: "Sales & Estimation Manager",
-        description: "Lead prospecting, customer meetings, site visits, BOQ estimation, and contract negotiation.",
-        isSystem: true,
-        permissions: [
-          "leads:view", "leads:create", "leads:edit", "boq:manage", "leads:convert", "projects:view"
-        ],
-      },
-      {
-        key: "viewer",
-        name: "Stakeholder / Viewer",
-        description: "Read-only visibility into projects, financial summaries, and inventory metrics.",
-        isSystem: true,
-        permissions: [
-          "leads:view", "projects:view", "stock:view", "finance:ar_view", "finance:ap_view"
-        ],
-      },
-    ];
-
     const existingRoles = await db.select().from(rolesTable);
-    const existingKeys = new Set(existingRoles.map((r: any) => r.key));
-
-    for (const r of SYSTEM_ROLES) {
-      if (!existingKeys.has(r.key)) {
-        logger.info(`Seeding missing system role: ${r.name} (${r.key})...`);
-        await db.insert(rolesTable).values(r);
-      }
-    }
-
-    // 2. Company Settings
-    const existingCompany = await db.select().from(companySettingsTable).limit(1);
-    if (!existingCompany || existingCompany.length === 0) {
-      logger.info("Seeding corporate profile and company settings...");
-      await db.insert(companySettingsTable).values([
+    if (existingRoles.length === 0) {
+      logger.info("Seeding system roles configuration...");
+      await db.insert(rolesTable).values([
         {
-          companyName: "Kanak Turnkey Solutions Pvt. Ltd.",
-          legalEntityType: "Private Limited",
-          gstin: "27AABCK1234F1Z5",
-          pan: "AABCK1234F",
-          cin: "U45200MH2021PTC123456",
-          email: "billing@kanakturnkey.com",
-          phone: "+91 22 6789 4321",
-          website: "https://kanakturnkey.com",
-          address: "Unit 801-804, Platinum Techno Park, Sector 30A, Vashi",
-          city: "Navi Mumbai",
-          state: "Maharashtra",
-          pincode: "400703",
-          country: "India",
-          bankName: "HDFC Bank Ltd.",
-          bankAccountName: "Kanak Turnkey Solutions Private Limited",
-          bankAccountNumber: "50200055443322",
-          bankIfsc: "HDFC0000123",
-          bankBranch: "Vashi Sector 30A Branch, Navi Mumbai",
-          currency: "INR",
-          currencySymbol: "₹",
-          logoUrl: "https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?w=128&auto=format&fit=crop&q=80",
-          termsAndConditions: "1. All payments strictly payable within 30 days of RA Bill / Invoice submission.\n2. Retention release upon issuance of Defect Liability Period (DLP) certificate.\n3. GST 18% applied as per prevailing CBIC norms.",
+          key: "admin",
+          name: "Executive Director / Super Admin",
+          description: "Complete unrestricted governance over projects, finance, procurement, and field operations.",
+          permissions: ["all"],
+          isSystem: true,
+        },
+        {
+          key: "project_manager",
+          name: "Senior Project Manager",
+          description: "Manages project portfolio, site progress, work order approvals, and schedule compliance.",
+          permissions: ["projects:write", "tasks:write", "approvals:write", "dpr:approve", "finance:read"],
+          isSystem: true,
+        },
+        {
+          key: "engineer",
+          name: "Site Engineer",
+          description: "Field lead on site. Submits 1-tap DPR, muster attendance, defect punch items, and drawings access.",
+          permissions: ["dpr:write", "punch:write", "drawings:read", "attendance:write", "materials:read"],
+          isSystem: true,
+        },
+        {
+          key: "supervisor",
+          name: "Site Supervisor / Foreman",
+          description: "Muster headcount leader. Records gang trade counts, daily trade output, and field snags.",
+          permissions: ["gang:write", "punch:write", "materials:request", "drawings:read"],
+          isSystem: true,
+        },
+        {
+          key: "storekeeper",
+          name: "Head Site Storekeeper",
+          description: "Controls physical warehouse, site inventory issues, GRN goods receipts, and material logs.",
+          permissions: ["inventory:write", "grn:write", "transfer:write", "materials:write"],
+          isSystem: true,
+        },
+        {
+          key: "subcontractor",
+          name: "Trade Subcontractor Partner",
+          description: "Executes assigned work packages, logs joint measurements, and tracks trade claims.",
+          permissions: ["subcontractor:write", "claims:write", "drawings:read"],
+          isSystem: true,
+        },
+        {
+          key: "accountant",
+          name: "Financial Controller / Accountant",
+          description: "Handles client RA billing, vendor 3-way matching invoices, and petty cash float.",
+          permissions: ["finance:write", "billing:write", "invoices:write", "expenses:approve"],
+          isSystem: true,
+        },
+        {
+          key: "procurement_officer",
+          name: "Procurement & Contracts Lead",
+          description: "Manages vendor RFQs, price comparison matrices, purchase orders, and stock reorders.",
+          permissions: ["procurement:write", "rfq:write", "po:write", "vendors:write"],
+          isSystem: true,
+        },
+        {
+          key: "sales_manager",
+          name: "VP Business Development & Sales",
+          description: "Oversees pre-construction pipeline, inbound client RFPs, site visit feasibility, and BOQ.",
+          permissions: ["leads:write", "precon:write", "boq:write", "drawings:write"],
+          isSystem: true,
+        },
+        {
+          key: "qa_engineer",
+          name: "QA / QC Engineer",
+          description: "Manages Quality ITP checklists, stage hold-point releases, NCR inspections, and PO material QC.",
+          permissions: ["quality:write", "ncr:write", "holdpoint:approve", "po:inspect", "drawings:read"],
+          isSystem: true,
+        },
+        {
+          key: "viewer",
+          name: "Auditor / Client Viewer",
+          description: "Read-only access across company KPIs, dashboards, and project status meters.",
+          permissions: ["read:all"],
+          isSystem: true,
         },
       ]);
+    } else if (!existingRoles.some((r) => r.key === "qa_engineer")) {
+      await db.insert(rolesTable).values({
+        key: "qa_engineer",
+        name: "QA / QC Engineer",
+        description: "Manages Quality ITP checklists, stage hold-point releases, NCR inspections, and PO material QC.",
+        permissions: ["quality:write", "ncr:write", "holdpoint:approve", "po:inspect", "drawings:read"],
+        isSystem: true,
+      });
     }
 
-    // 3. Ensure existing users have passwords, phone numbers, and designations
+    const [existingCompany] = await db.select().from(companySettingsTable).limit(1);
+    if (!existingCompany) {
+      logger.info("Seeding company profile and billing settings...");
+      await db.insert(companySettingsTable).values({
+        companyName: "Turnkey 360° Solutions Pvt Ltd",
+        legalEntityType: "Private Limited",
+        gstin: "27AABCK1234F1Z5",
+        pan: "AABCK1234F",
+        cin: "U45200MH2020PTC345678",
+        email: "contact@kanakturnkey.com",
+        phone: "+91 98765 43210",
+        website: "https://kanakturnkey.com",
+        address: "Tower 4, Level 8, Tech Park, Powai",
+        city: "Mumbai",
+        state: "Maharashtra",
+        pincode: "400076",
+        country: "India",
+        bankName: "HDFC Bank",
+        bankAccountName: "Turnkey 360° Solutions Pvt Ltd",
+        bankAccountNumber: "50200012345678",
+        bankIfsc: "HDFC0000123",
+        bankBranch: "Powai Branch, Mumbai",
+        currency: "INR",
+        currencySymbol: "₹",
+        termsAndConditions: "Payment due within 30 days of certified invoice. 18% p.a. interest applicable on overdue bills.",
+      });
+    }
+
     const allUsers = await db.select().from(usersTable);
     const { hash, salt } = hashPassword("Kanak@123");
     for (const u of allUsers) {
@@ -1747,122 +774,981 @@ async function ensureRolesAndCompanySeed(): Promise<void> {
         updates.passwordHash = hash;
         updates.passwordSalt = salt;
       }
-      if (!u.phone) {
-        if (u.email.includes("ananya")) updates.phone = "+91 98201 11223";
-        else if (u.email.includes("rohan")) updates.phone = "+91 98202 22334";
-        else if (u.email.includes("priya")) updates.phone = "+91 98203 33445";
-        else if (u.email.includes("vikram")) updates.phone = "+91 98204 44556";
-        else if (u.email.includes("neha")) updates.phone = "+91 98205 55667";
-        else if (u.email.includes("kavita")) updates.phone = "+91 98206 66778";
-        else updates.phone = "+91 98207 77889";
-      }
-      if (!u.designation) {
-        if (u.roles?.includes("admin")) updates.designation = "Managing Director & CEO";
-        else if (u.roles?.includes("project_manager")) updates.designation = "Senior Project Manager";
-        else if (u.roles?.includes("engineer")) updates.designation = "Lead Site Engineer";
-        else if (u.roles?.includes("accountant")) updates.designation = "Chief Financial Controller";
-        else if (u.roles?.includes("procurement_officer")) updates.designation = "Head of Procurement & Contracts";
-        else if (u.roles?.includes("sales_manager")) updates.designation = "VP - Business Development";
-        else updates.designation = "Project Associate";
-      }
-      if (!u.department) {
-        if (u.roles?.includes("admin")) updates.department = "Executive Management";
-        else if (u.roles?.includes("project_manager")) updates.department = "Operations & Projects";
-        else if (u.roles?.includes("engineer")) updates.department = "Site Engineering";
-        else if (u.roles?.includes("accountant")) updates.department = "Finance & Accounts";
-        else if (u.roles?.includes("procurement_officer")) updates.department = "Supply Chain";
-        else if (u.roles?.includes("sales_manager")) updates.department = "Pre-Construction & Sales";
-        else updates.department = "General Operations";
-      }
-      if (!u.status) {
-        updates.status = "active";
-      }
-
+      if (!u.status) updates.status = "active";
       if (Object.keys(updates).length > 0) {
         await db.update(usersTable).set(updates).where(eq(usersTable.id, u.id));
       }
-    }
-
-    // 4. Ensure admin user has all 10 roles
-    const adminUser = allUsers.find((u) => u.email === "ananya.rao@kanak.in");
-    if (adminUser) {
-      const allRoleKeys = [
-        "admin", "project_manager", "sales_manager", "engineer", "supervisor",
-        "storekeeper", "subcontractor", "accountant", "procurement_officer", "viewer"
-      ];
-      await db.update(usersTable).set({ roles: allRoleKeys }).where(eq(usersTable.id, adminUser.id));
-    }
-
-    // 5. Ensure dedicated user exists for Site Supervisor
-    const [existingSupervisor] = await db.select().from(usersTable).where(eq(usersTable.email, "rajesh.verma@kanak.in")).limit(1);
-    if (!existingSupervisor) {
-      await db.insert(usersTable).values([
-        {
-          name: "Rajesh Verma",
-          email: "rajesh.verma@kanak.in",
-          passwordHash: hash,
-          passwordSalt: salt,
-          roles: ["supervisor", "viewer"],
-          activeRole: "supervisor",
-          phone: "+91 98208 88990",
-          designation: "Senior Site Supervisor / Foreman",
-          department: "Field Operations & Supervision",
-          status: "active",
-        },
-      ]);
-    }
-
-    // 6. Ensure dedicated user exists for Storekeeper
-    const [existingStorekeeper] = await db.select().from(usersTable).where(eq(usersTable.email, "dinesh.patel@kanak.in")).limit(1);
-    if (!existingStorekeeper) {
-      await db.insert(usersTable).values([
-        {
-          name: "Dinesh Patel",
-          email: "dinesh.patel@kanak.in",
-          passwordHash: hash,
-          passwordSalt: salt,
-          roles: ["storekeeper", "procurement_officer", "viewer"],
-          activeRole: "storekeeper",
-          phone: "+91 98209 99001",
-          designation: "Head Site Storekeeper",
-          department: "Supply Chain & Procurement",
-          status: "active",
-        },
-      ]);
-    }
-
-    // 7. Ensure dedicated user exists for Subcontractor
-    const [existingSubcontractor] = await db.select().from(usersTable).where(eq(usersTable.email, "apex.mep@turnkeypartners.com")).limit(1);
-    if (!existingSubcontractor) {
-      await db.insert(usersTable).values([
-        {
-          name: "Apex Engineering (Suresh Nair)",
-          email: "apex.mep@turnkeypartners.com",
-          passwordHash: hash,
-          passwordSalt: salt,
-          roles: ["subcontractor", "viewer"],
-          activeRole: "subcontractor",
-          phone: "+91 98210 10102",
-          designation: "Subcontractor Supervisor - MEP & Finishes",
-          department: "Trade Contractors & Subcontractors",
-          status: "active",
-        },
-      ]);
     }
   } catch (err) {
     logger.error({ err }, "ensureRolesAndCompanySeed failed");
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 8B. SPRINT 4: ENTERPRISE MOAT SEED (Workers, Equipment, Client Portal)
+// ─────────────────────────────────────────────────────────────────────────────
+export async function ensureSprint4Seed(): Promise<void> {
+  try {
+    const [project] = await db.select().from(projectsTable).limit(1);
+    const users = await db.select().from(usersTable);
+    if (!project || !users.length) return;
+
+    const projectId = project.id;
+    const admin = users.find((u) => u.roles?.includes("admin")) || users[0]!;
+    const pm = users.find((u) => u.roles?.includes("project_manager")) || users[0]!;
+    const supervisor = users.find((u) => u.roles?.includes("supervisor")) || users[0]!;
+
+    // 1. Seed Workers
+    const existingWorkers = await db.select().from(workersTable).limit(1);
+    if (existingWorkers.length === 0) {
+      logger.info("Seeding initial skilled & unskilled workers register...");
+      const seededWorkers = await insertReturning(db, workersTable, [
+          {
+            workerCode: "WRK-001",
+            name: "Ramesh Kumar",
+            trade: "Mason",
+            agencyName: "Apex Civil Force",
+            phone: "+91 98701 11001",
+            idProofType: "Aadhaar",
+            idProofNumber: "4521 8890 1234",
+            esicNumber: "31001234560000001",
+            pfNumber: "MH/PUN/0012345/001",
+            dailyWageRate: "850.00",
+            status: "active",
+            createdById: admin.id,
+          },
+          {
+            workerCode: "WRK-002",
+            name: "Deepak Sharma",
+            trade: "Carpenter",
+            agencyName: "FineLine Interiors Crew",
+            phone: "+91 98702 22002",
+            idProofType: "Aadhaar",
+            idProofNumber: "3210 9980 4321",
+            esicNumber: "31001234560000002",
+            pfNumber: "MH/PUN/0012345/002",
+            dailyWageRate: "900.00",
+            status: "active",
+            createdById: admin.id,
+          },
+          {
+            workerCode: "WRK-003",
+            name: "Mohammad Aslam",
+            trade: "Electrician",
+            agencyName: "Voltech Power Systems",
+            phone: "+91 98703 33003",
+            idProofType: "Aadhaar",
+            idProofNumber: "6789 1234 5678",
+            esicNumber: "31001234560000003",
+            pfNumber: "MH/PUN/0012345/003",
+            dailyWageRate: "950.00",
+            status: "active",
+            createdById: admin.id,
+          },
+          {
+            workerCode: "WRK-004",
+            name: "Ganesh Patil",
+            trade: "Plumber",
+            agencyName: "Direct Site Labour",
+            phone: "+91 98704 44004",
+            idProofType: "Aadhaar",
+            idProofNumber: "7890 2345 6789",
+            esicNumber: "31001234560000004",
+            pfNumber: "MH/PUN/0012345/004",
+            dailyWageRate: "850.00",
+            status: "active",
+            createdById: admin.id,
+          },
+          {
+            workerCode: "WRK-005",
+            name: "Manoj Yadav",
+            trade: "Welder",
+            agencyName: "Steelcraft Fabrication",
+            phone: "+91 98705 55005",
+            idProofType: "Aadhaar",
+            idProofNumber: "8901 3456 7890",
+            dailyWageRate: "900.00",
+            status: "active",
+            createdById: admin.id,
+          },
+          {
+            workerCode: "WRK-006",
+            name: "Santosh Sutar",
+            trade: "Painter",
+            agencyName: "ColorPro Finishes",
+            phone: "+91 98706 66006",
+            idProofType: "Aadhaar",
+            idProofNumber: "9012 4567 8901",
+            dailyWageRate: "800.00",
+            status: "active",
+            createdById: admin.id,
+          },
+          {
+            workerCode: "WRK-007",
+            name: "Sunil Gawli",
+            trade: "Barbender",
+            agencyName: "Apex Civil Force",
+            phone: "+91 98707 77007",
+            idProofType: "Aadhaar",
+            idProofNumber: "1234 5678 9012",
+            dailyWageRate: "850.00",
+            status: "active",
+            createdById: admin.id,
+          },
+          {
+            workerCode: "WRK-008",
+            name: "Bablu Soren",
+            trade: "Helper",
+            agencyName: "Direct Site Labour",
+            phone: "+91 98708 88008",
+            idProofType: "Aadhaar",
+            idProofNumber: "2345 6789 0123",
+            dailyWageRate: "650.00",
+            status: "active",
+            createdById: admin.id,
+          },
+        ]);
+
+      // Seed recent attendance records
+      const today = new Date().toISOString().slice(0, 10);
+      const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+      const attRows: any[] = [];
+
+      for (const w of seededWorkers) {
+        attRows.push({
+          workerId: w.id,
+          projectId,
+          attendanceDate: today,
+          status: w.id % 4 === 0 ? "half_day" : "present",
+          overtimeHours: w.id % 2 === 0 ? "2.00" : "0.00",
+          shift: "day",
+          supervisorId: supervisor.id,
+          remarks: "Standard morning shift verified on site",
+        });
+        attRows.push({
+          workerId: w.id,
+          projectId,
+          attendanceDate: yesterday,
+          status: "present",
+          overtimeHours: "0.00",
+          shift: "day",
+          supervisorId: supervisor.id,
+          remarks: "Full shift worked",
+        });
+      }
+      await db.insert(workerAttendanceTable).values(attRows);
+    }
+
+    // 2. Seed Equipment & Machinery
+    const existingEq = await db.select().from(equipmentTable).limit(1);
+    if (existingEq.length === 0) {
+      logger.info("Seeding plant & machinery equipment register...");
+      const seededEquipment = await insertReturning(db, equipmentTable, [
+          {
+            assetCode: "CON-001",
+            name: "Universal Concrete Mixer 10/7 with Hydraulic Hopper",
+            category: "concrete",
+            ownershipType: "hired",
+            rateType: "daily",
+            rate: "1800.00",
+            projectId,
+            operatorName: "Mohan Lal",
+            status: "operational",
+            createdById: admin.id,
+          },
+          {
+            assetCode: "LIF-001",
+            name: "Tower Builder Hoist 1-Ton Capacity (Dual Cage)",
+            category: "lifting",
+            ownershipType: "hired",
+            rateType: "daily",
+            rate: "2500.00",
+            projectId,
+            operatorName: "Sunil Shinde",
+            status: "operational",
+            createdById: admin.id,
+          },
+          {
+            assetCode: "POW-001",
+            name: "Kirloskar Green Silent Diesel Generator 62.5 kVA",
+            category: "power",
+            ownershipType: "owned",
+            rateType: "daily",
+            rate: "3200.00",
+            projectId,
+            operatorName: "Site Electrician Gang",
+            status: "operational",
+            createdById: admin.id,
+          },
+          {
+            assetCode: "SCF-001",
+            name: "Heavy Duty Cuplock Scaffolding & Walkway Planks Set (5,000 sqft)",
+            category: "scaffolding",
+            ownershipType: "hired",
+            rateType: "daily",
+            rate: "1200.00",
+            projectId,
+            operatorName: "Scaffolding Team",
+            status: "operational",
+            createdById: admin.id,
+          },
+          {
+            assetCode: "TLS-001",
+            name: "Chicago Pneumatic Industrial Rotary Screw Air Compressor",
+            category: "tools",
+            ownershipType: "owned",
+            rateType: "daily",
+            rate: "800.00",
+            projectId,
+            operatorName: "Finishing Crew",
+            status: "operational",
+            createdById: admin.id,
+          },
+        ]);
+
+      // Seed usage logs
+      const today = new Date().toISOString().slice(0, 10);
+      for (const eqItem of seededEquipment) {
+        await db.insert(equipmentUsageLogsTable).values({
+          equipmentId: eqItem.id,
+          projectId,
+          logDate: today,
+          hoursOperated: "7.50",
+          fuelConsumedLiters: eqItem.category === "power" ? "35.00" : "12.00",
+          fuelCost: eqItem.category === "power" ? "3220.00" : "1104.00",
+          breakdownHours: "0.00",
+          operatorName: eqItem.operatorName,
+          remarks: "Continuous operation during RCC slab pour and vibrator running",
+          loggedById: pm.id,
+        });
+      }
+    }
+
+    // 3. Seed Client Material Finish Approvals
+    const existingMatApprovals = await db.select().from(clientMaterialApprovalsTable).limit(1);
+    if (existingMatApprovals.length === 0) {
+      logger.info("Seeding client finish approvals & samples...");
+      await db.insert(clientMaterialApprovalsTable).values([
+        {
+          projectId,
+          category: "flooring",
+          itemDescription: "Executive Cabin Floor: 1200x600mm Glazed Vitrified Tiles",
+          brandSpecification: "Kajaria Eternity — Statuario Roma Satin Matte Finish",
+          samplePhotoUrl: "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=800&q=80",
+          locationTag: "Level 3 - MD Cabin & Boardroom",
+          clientStatus: "approved",
+          clientRemarks: "Approved sample batch #KJR-2026-A1. Ensure 3mm tile spacer joint with epoxy grout.",
+          clientActionAt: new Date(),
+          submittedById: pm.id,
+        },
+        {
+          projectId,
+          category: "sanitary",
+          itemDescription: "Executive Washrooms: Wall-Hung Water Closet with Pneumatic Dual Flush",
+          brandSpecification: "Kohler Veil Rimless Wall-Hung with Geberit Sigma Concealed Cistern",
+          samplePhotoUrl: "https://images.unsplash.com/photo-1584622650111-993a426fbf0a?auto=format&fit=crop&w=800&q=80",
+          locationTag: "Level 3 - Director Restrooms",
+          clientStatus: "sample_requested",
+          clientRemarks: "Physical mock-up display requested at site mock-up zone before bulk order.",
+          submittedById: pm.id,
+        },
+        {
+          projectId,
+          category: "paint",
+          itemDescription: "Perimeter Office Walls: Low-VOC Acrylic Luxury Emulsion",
+          brandSpecification: "Asian Paints Royale Touche — Morning Frost (Code: L142)",
+          samplePhotoUrl: "https://images.unsplash.com/photo-1562654501-a0ccc0fc3fb1?auto=format&fit=crop&w=800&q=80",
+          locationTag: "Open Plan Workstation Areas",
+          clientStatus: "approved",
+          clientRemarks: "Swatch approved under 4000K LED lighting.",
+          clientActionAt: new Date(),
+          submittedById: pm.id,
+        },
+        {
+          projectId,
+          category: "joinery",
+          itemDescription: "Conference Room Partitions: 12mm Acoustic Toughened Laminated Glass",
+          brandSpecification: "Saint-Gobain Planilaque Evolution with Dorma Floor Spring Hardware",
+          samplePhotoUrl: "https://images.unsplash.com/photo-1497366216548-37526070297c?auto=format&fit=crop&w=800&q=80",
+          locationTag: "Conference Rooms A & B",
+          clientStatus: "pending",
+          submittedById: pm.id,
+        },
+      ]);
+    }
+
+    // 4. Seed Digital Handover Dossier
+    const existingHandover = await db.select().from(clientHandoverItemsTable).limit(1);
+    if (existingHandover.length === 0) {
+      logger.info("Seeding digital handover dossier...");
+      await db.insert(clientHandoverItemsTable).values([
+        {
+          projectId,
+          category: "as_built_drawing",
+          title: "As-Built Electrical Power Distribution & Cable Tray Layout (DWG/PDF)",
+          documentUrl: "/uploads/handover_electrical_asbuilt_rev1.pdf",
+          vendorName: "Voltech Power Systems",
+          warrantyPeriodYears: "2.0",
+          verified: true,
+        },
+        {
+          projectId,
+          category: "test_report",
+          title: "HVAC VRV Hydrostatic Pressure & Air Balancing Commissioning Report",
+          documentUrl: "/uploads/handover_hvac_balancing_cert.pdf",
+          vendorName: "BlueStar MEP Contracting",
+          warrantyPeriodYears: "1.0",
+          verified: true,
+        },
+        {
+          projectId,
+          category: "warranty_cert",
+          title: "UL-Listed 2-Hour Fire Rated Steel Doorset Warranty Certificate",
+          documentUrl: "/uploads/handover_fire_doors_warranty.pdf",
+          vendorName: "Shakti Hormann Doors",
+          warrantyPeriodYears: "5.0",
+          verified: true,
+        },
+        {
+          projectId,
+          category: "om_manual",
+          title: "Daikin VRV-IV X Operation & Preventative Maintenance Manual",
+          documentUrl: "/uploads/handover_daikin_vrv_manual.pdf",
+          vendorName: "Daikin India",
+          warrantyPeriodYears: "3.0",
+          verified: true,
+        },
+      ]);
+    }
+  } catch (err) {
+    logger.error({ err }, "ensureSprint4Seed failed");
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 8B. SPRINT 5: COMMERCIAL BILLING & ADVANCED CLIENT PORTAL SEED
+// ─────────────────────────────────────────────────────────────────────────────
+export async function ensureSprint5Seed(): Promise<void> {
+  try {
+    const [project] = await db.select().from(projectsTable).limit(1);
+    const users = await db.select().from(usersTable);
+    const vendors = await db.select().from(vendorsTable);
+    if (!project || !users.length) return;
+
+    const projectId = project.id;
+    const admin = users.find((u) => u.roles?.includes("admin")) || users[0]!;
+    const pm = users.find((u) => u.roles?.includes("project_manager")) || users[0]!;
+    const vApex = vendors.find((v) => v.name.includes("Apex")) || vendors[0] || null;
+    const vFineLine = vendors.find((v) => v.name.includes("FineLine")) || vendors[1] || vendors[0] || null;
+
+    // 1. Subcontractor Work Orders
+    const existingWOs = await db.select().from(subcontractorWorkOrdersTable).limit(1);
+    if (existingWOs.length === 0) {
+      logger.info("Seeding formal subcontractor work orders & contract scope...");
+      const [wo1] = await insertReturning(db, subcontractorWorkOrdersTable, {
+          woNumber: "WO-2026-001",
+          projectId,
+          vendorId: vApex ? vApex.id : null,
+          trade: "HVAC",
+          title: "HVAC VRV Piping & Indoor Cassette Commissioning",
+          scopeOfWork: "Complete refrigerant copper piping (R410A), hydrostatic testing, condensate drainage, and indoor unit hanging on 3rd & 4th floors.",
+          contractAmount: "1250000.00",
+          retentionPercent: "5.00",
+          tdsRatePercent: "2.00",
+          mobilizationAdvance: "125000.00",
+          startDate: "2026-02-01",
+          endDate: "2026-05-30",
+          status: "active",
+          acceptedAt: new Date("2026-02-03T10:00:00Z"),
+          termsAndConditions: "1. 5% Retention withheld until DLP completion.\n2. 2% TDS deducted under Section 194C.\n3. Pressure hold test certificate mandatory prior to false ceiling closure.",
+          createdById: pm.id,
+        });
+
+      if (wo1) {
+        await db.insert(subcontractorWorkOrderItemsTable).values([
+          {
+            woId: wo1.id,
+            itemCode: "HVAC-VRV-01",
+            description: "Refrigerant High-Pressure Grade Copper Piping with Aeroflex Insulation",
+            quantity: "450.000",
+            unit: "Rft",
+            unitRate: "1200.00",
+            totalAmount: "540000.00",
+            remarks: "Mandatory nitrogen purging during brazing",
+          },
+          {
+            woId: wo1.id,
+            itemCode: "HVAC-IDU-02",
+            description: "Daikin 4-Way Blow Cassette Indoor Unit Erection & Levelling",
+            quantity: "16.000",
+            unit: "Nos",
+            unitRate: "28000.00",
+            totalAmount: "448000.00",
+            remarks: "Includes anti-vibration spring isolators",
+          },
+          {
+            woId: wo1.id,
+            itemCode: "HVAC-TST-03",
+            description: "Nitrogen Pressure Hold Testing (550 PSI) & Vacuum Dehydration",
+            quantity: "1.000",
+            unit: "Lot",
+            unitRate: "262000.00",
+            totalAmount: "262000.00",
+            remarks: "48-hour pressure hold test with digital datalogger",
+          },
+        ]);
+      }
+
+      const [wo2] = await insertReturning(db, subcontractorWorkOrdersTable, {
+          woNumber: "WO-2026-002",
+          projectId,
+          vendorId: vFineLine ? vFineLine.id : null,
+          trade: "Carpentry",
+          title: "Acoustic Partition Wall & Gypsum Ceiling Works",
+          scopeOfWork: "Drywall metal stud framing (Gypsteel Ultra), 12mm Saint-Gobain acoustic gypsum board, and Armstrong mineral fiber false ceiling.",
+          contractAmount: "850000.00",
+          retentionPercent: "5.00",
+          tdsRatePercent: "2.00",
+          mobilizationAdvance: "85000.00",
+          startDate: "2026-02-15",
+          endDate: "2026-05-15",
+          status: "active",
+          acceptedAt: new Date("2026-02-18T14:30:00Z"),
+          termsAndConditions: "1. 5% Retention withheld until final handover.\n2. All cutouts for diffusers and lights to be accurately reinforced.",
+          createdById: pm.id,
+        });
+
+      if (wo2) {
+        await db.insert(subcontractorWorkOrderItemsTable).values([
+          {
+            woId: wo2.id,
+            itemCode: "DRY-PART-01",
+            description: "Double Skin Acoustic Drywall Partition (STC 44)",
+            quantity: "650.000",
+            unit: "sqft",
+            unitRate: "850.00",
+            totalAmount: "552500.00",
+            remarks: "Glass wool 48kg/m3 insulation core",
+          },
+          {
+            woId: wo2.id,
+            itemCode: "ARM-CEIL-02",
+            description: "Armstrong Optima MicroLook 600x600 False Ceiling",
+            quantity: "350.000",
+            unit: "sqft",
+            unitRate: "850.00",
+            totalAmount: "297500.00",
+            remarks: "With silhouette grid profile",
+          },
+        ]);
+      }
+    }
+
+    // 2. Retention Records
+    const existingRet = await db.select().from(retentionRecordsTable).limit(1);
+    if (existingRet.length === 0) {
+      logger.info("Seeding retention money register (client & subcontractor)...");
+      const today = new Date().toISOString().slice(0, 10);
+      const maturity = new Date();
+      maturity.setMonth(maturity.getMonth() + 12);
+
+      await db.insert(retentionRecordsTable).values([
+        {
+          projectId,
+          entityType: "client",
+          billNumber: "RA-2026-001",
+          grossBillAmount: "2450000.00",
+          retentionPercent: "5.00",
+          retentionAmount: "122500.00",
+          withheldDate: "2026-03-31",
+          dlpMonths: 12,
+          maturityDate: maturity.toISOString().slice(0, 10),
+          releaseStage: "stage_1_handover",
+          status: "withheld",
+          notes: "5% Retention withheld by client Sentinel Realty on RA-01 milestone billing",
+        },
+        {
+          projectId,
+          entityType: "subcontractor",
+          billNumber: "SC-BILL-002",
+          grossBillAmount: "650000.00",
+          retentionPercent: "5.00",
+          retentionAmount: "32500.00",
+          withheldDate: "2026-04-10",
+          dlpMonths: 12,
+          maturityDate: maturity.toISOString().slice(0, 10),
+          releaseStage: "stage_1_handover",
+          status: "withheld",
+          notes: "5% Subcontractor retention withheld on Apex HVAC piping installation",
+        },
+      ]);
+    }
+
+    // 3. Client RFIs (Queries & Clarifications)
+    const existingRfis = await db.select().from(clientRfisTable).limit(1);
+    if (existingRfis.length === 0) {
+      logger.info("Seeding client requests for information (RFI) channel...");
+      await db.insert(clientRfisTable).values([
+        {
+          projectId,
+          rfiNumber: "RFI-CLI-2026-001",
+          subject: "Level 2 Executive Lounge Acoustic Glass Spec Confirmation",
+          category: "finish_selection",
+          question: "Kindly verify if the proposed Saint-Gobain 12mm double glazing partition meets the 42 dB STC acoustic attenuation standard required for video conferencing.",
+          proposedSolution: "Recommend laminated Saint-Gobain Planilaque Cool-Lite double glazing with acoustic PVB interlayer.",
+          drawingReference: "DWG-L2-INT-004 Rev-2",
+          clientContactName: "Girish Kulkarni (Client Director)",
+          clientContactEmail: "g.kulkarni@sentinelrealty.in",
+          priority: "high",
+          dueDate: "2026-04-15",
+          status: "responded",
+          response: "Confirmed: The specified acoustic partition achieves 44 dB STC, exceeding the 42 dB contractual threshold. Test certificate uploaded in Handover Dossier.",
+          respondedById: pm.id,
+          respondedAt: new Date("2026-04-14T11:00:00Z"),
+        },
+        {
+          projectId,
+          rfiNumber: "RFI-CLI-2026-002",
+          subject: "Reception Backlit Onyx Marble Lighting Lux Level Query",
+          category: "mep",
+          question: "Architectural drawings indicate 3000K warm white LED sheet behind translucent onyx. Please confirm dimmable DALI driver compatibility.",
+          proposedSolution: "Utilize Philips Hue DALI-2 addressable drivers wired to main lighting controller.",
+          drawingReference: "DWG-L1-ELEC-009",
+          clientContactName: "Aditi Sen (Lead Architect)",
+          clientContactEmail: "aditi@studiomorph.in",
+          priority: "medium",
+          dueDate: "2026-05-01",
+          status: "in_review",
+        },
+      ]);
+    }
+
+    // 4. Client DLP Warranty Defects
+    const existingDefects = await db.select().from(clientDlpDefectsTable).limit(1);
+    if (existingDefects.length === 0) {
+      logger.info("Seeding client DLP warranty defect records...");
+      await db.insert(clientDlpDefectsTable).values([
+        {
+          projectId,
+          defectNumber: "DEF-2026-001",
+          title: "Executive Boardroom Door Hydraulic Closer Tension",
+          location: "Level 1 Boardroom Entry",
+          trade: "Carpentry",
+          description: "Dorma floor spring closing speed requires re-calibration to avoid latch slamming.",
+          severity: "cosmetic",
+          reportedByClientName: "Sentinel Facilities Admin",
+          reportedDate: "2026-04-20",
+          status: "rectified",
+          rectificationNotes: "Re-adjusted hydraulic valve screw 2 and tested latching cycle: 100% smooth.",
+          rectifiedDate: "2026-04-21",
+        },
+        {
+          projectId,
+          defectNumber: "DEF-2026-002",
+          title: "Cafeteria Sink Sensor Faucet Flow Rate Calibration",
+          location: "Level 2 Cafeteria Wash Area",
+          trade: "Plumbing",
+          description: "Sensor faucet on basin #3 triggers intermittently.",
+          severity: "minor",
+          reportedByClientName: "Sentinel Facilities Admin",
+          reportedDate: "2026-04-25",
+          status: "reported",
+        },
+      ]);
+    }
+  } catch (err) {
+    logger.error({ err }, "ensureSprint5Seed failed");
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 8C. SPRINT 6: ENTERPRISE & TURNKEY EXCELLENCE SEED
+// ─────────────────────────────────────────────────────────────────────────────
+export async function ensureSprint6Seed(): Promise<void> {
+  try {
+    const [project] = await db.select().from(projectsTable).limit(1);
+    if (!project) return;
+    const projectId = project.id;
+
+    // 1. Branches
+    const existingBranches = await db.select().from(branchesTable).limit(1);
+    if (existingBranches.length === 0) {
+      logger.info("Seeding multi-branch corporate regional offices...");
+      await db.insert(branchesTable).values([
+        {
+          code: "MUM-HQ",
+          name: "Mumbai Headquarters & Western Hub",
+          city: "Mumbai",
+          state: "Maharashtra",
+          gstin: "27AABCK1234F1Z5",
+          address: "Tower 4, Level 8, Tech Park, Powai, Mumbai 400076",
+          phone: "+91 22 6123 4567",
+          email: "mumbai.hq@turnkey360.in",
+          isHeadquarters: true,
+          status: "active",
+        },
+        {
+          code: "BLR-01",
+          name: "Bengaluru Tech Hub & Southern Regional Office",
+          city: "Bengaluru",
+          state: "Karnataka",
+          gstin: "29AABCK1234F1Z1",
+          address: "Prestige Meridian, 100 Feet Road, Indiranagar, Bengaluru 560038",
+          phone: "+91 80 4123 7890",
+          email: "bangalore@turnkey360.in",
+          isHeadquarters: false,
+          status: "active",
+        },
+        {
+          code: "DEL-01",
+          name: "Delhi-NCR Commercial Interiors Division",
+          city: "Gurugram",
+          state: "Haryana",
+          gstin: "06AABCK1234F1Z8",
+          address: "DLF Cyber City, Building 10, Tower B, Gurugram 122002",
+          phone: "+91 124 456 7890",
+          email: "delhi.ncr@turnkey360.in",
+          isHeadquarters: false,
+          status: "active",
+        },
+        {
+          code: "HYD-01",
+          name: "Hyderabad IT Corridor Regional Operations",
+          city: "Hyderabad",
+          state: "Telangana",
+          gstin: "36AABCK1234F1Z3",
+          address: "HITEC City Phase 2, Mindspace Madhapur, Hyderabad 500081",
+          phone: "+91 40 6789 0123",
+          email: "hyderabad@turnkey360.in",
+          isHeadquarters: false,
+          status: "active",
+        },
+      ]);
+    }
+
+    // 2. Associate project to HQ branch if not set
+    const [hq] = await db.select().from(branchesTable).where(eq(branchesTable.code, "MUM-HQ")).limit(1);
+    if (hq && !(project as any).branchId) {
+      await db.update(projectsTable).set({ branchId: hq.id } as any).where(eq(projectsTable.id, projectId));
+    }
+
+    // 3. CPM Schedule Tasks
+    const existingCpm = await db.select().from(cpmScheduleTasksTable).where(eq(cpmScheduleTasksTable.projectId, projectId)).limit(1);
+    if (existingCpm.length === 0) {
+      logger.info("Seeding CPM schedule network & critical path tasks...");
+      const today = new Date();
+      const addDays = (d: Date, n: number) => {
+        const copy = new Date(d);
+        copy.setDate(copy.getDate() + n);
+        return copy.toISOString().slice(0, 10);
+      };
+
+      await db.insert(cpmScheduleTasksTable).values([
+        {
+          projectId,
+          wbsCode: "1.1",
+          name: "Site Handover, Protection & Strip-out Demolition",
+          trade: "Civil",
+          durationDays: 5,
+          plannedStart: addDays(today, -30),
+          plannedFinish: addDays(today, -25),
+          actualStart: addDays(today, -30),
+          actualFinish: addDays(today, -25),
+          progressPercent: "100.00",
+          predecessorIds: "[]",
+          isCritical: true,
+          status: "completed",
+        },
+        {
+          projectId,
+          wbsCode: "1.2",
+          name: "Floor Screeding, Levelling & Anti-fracture Membrane",
+          trade: "Civil",
+          durationDays: 7,
+          plannedStart: addDays(today, -25),
+          plannedFinish: addDays(today, -18),
+          actualStart: addDays(today, -25),
+          actualFinish: addDays(today, -17),
+          progressPercent: "100.00",
+          predecessorIds: "[1]",
+          isCritical: true,
+          status: "completed",
+        },
+        {
+          projectId,
+          wbsCode: "2.1",
+          name: "Gypsum False Ceiling Primary Framing & Suspensions",
+          trade: "Ceilings",
+          durationDays: 6,
+          plannedStart: addDays(today, -18),
+          plannedFinish: addDays(today, -12),
+          actualStart: addDays(today, -17),
+          actualFinish: addDays(today, -11),
+          progressPercent: "100.00",
+          predecessorIds: "[2]",
+          isCritical: false,
+          status: "completed",
+        },
+        {
+          projectId,
+          wbsCode: "2.2",
+          name: "Electrical Primary Conduit & Heavy Duty Cable Trays",
+          trade: "Electrical",
+          durationDays: 8,
+          plannedStart: addDays(today, -18),
+          plannedFinish: addDays(today, -10),
+          actualStart: addDays(today, -17),
+          actualFinish: addDays(today, -9),
+          progressPercent: "100.00",
+          predecessorIds: "[2]",
+          isCritical: true,
+          status: "completed",
+        },
+        {
+          projectId,
+          wbsCode: "3.1",
+          name: "HVAC High-side Ducting, Dampers & VRV Piping",
+          trade: "HVAC",
+          durationDays: 9,
+          plannedStart: addDays(today, -10),
+          plannedFinish: addDays(today, -1),
+          actualStart: addDays(today, -9),
+          progressPercent: "85.00",
+          predecessorIds: "[4]",
+          isCritical: true,
+          status: "in_progress",
+        },
+        {
+          projectId,
+          wbsCode: "3.2",
+          name: "Fire Fighting Sprinkler Drops & Smoke Detectors",
+          trade: "Fire Fighting",
+          durationDays: 4,
+          plannedStart: addDays(today, -1),
+          plannedFinish: addDays(today, 3),
+          progressPercent: "10.00",
+          predecessorIds: "[5]",
+          isCritical: false,
+          status: "in_progress",
+        },
+        {
+          projectId,
+          wbsCode: "4.1",
+          name: "Drywall Partitions & Acoustic Rockwool Insulation",
+          trade: "Civil",
+          durationDays: 8,
+          plannedStart: addDays(today, -1),
+          plannedFinish: addDays(today, 7),
+          progressPercent: "20.00",
+          predecessorIds: "[5]",
+          isCritical: true,
+          status: "in_progress",
+        },
+        {
+          projectId,
+          wbsCode: "4.2",
+          name: "Saint-Gobain Glass Glazing & Aluminium Partitions",
+          trade: "Finishing",
+          durationDays: 6,
+          plannedStart: addDays(today, 7),
+          plannedFinish: addDays(today, 13),
+          progressPercent: "0.00",
+          predecessorIds: "[7]",
+          isCritical: true,
+          status: "not_started",
+        },
+        {
+          projectId,
+          wbsCode: "5.1",
+          name: "Modular Workstations & Executive Cabin Joinery",
+          trade: "Carpentry",
+          durationDays: 7,
+          plannedStart: addDays(today, 13),
+          plannedFinish: addDays(today, 20),
+          progressPercent: "0.00",
+          predecessorIds: "[8]",
+          isCritical: true,
+          status: "not_started",
+        },
+        {
+          projectId,
+          wbsCode: "5.2",
+          name: "Premium Paint Finishes (Royale Luxury Emulsion)",
+          trade: "Painting",
+          durationDays: 5,
+          plannedStart: addDays(today, 13),
+          plannedFinish: addDays(today, 18),
+          progressPercent: "0.00",
+          predecessorIds: "[8]",
+          isCritical: false,
+          status: "not_started",
+        },
+        {
+          projectId,
+          wbsCode: "6.1",
+          name: "Electrical Light Fixtures, Switchgear & Commissioning",
+          trade: "Electrical",
+          durationDays: 4,
+          plannedStart: addDays(today, 20),
+          plannedFinish: addDays(today, 24),
+          progressPercent: "0.00",
+          predecessorIds: "[9, 10]",
+          isCritical: true,
+          status: "not_started",
+        },
+        {
+          projectId,
+          wbsCode: "6.2",
+          name: "Air Balancing, Deep Cleaning & Digital Client Handover",
+          trade: "Finishing",
+          durationDays: 3,
+          plannedStart: addDays(today, 24),
+          plannedFinish: addDays(today, 27),
+          progressPercent: "0.00",
+          predecessorIds: "[11]",
+          isCritical: true,
+          status: "not_started",
+        },
+      ]);
+    }
+
+    // 4. Sample Smart BOQ Takeoff
+    const existingTakeoff = await db.select().from(boqTakeoffsTable).limit(1);
+    if (existingTakeoff.length === 0) {
+      logger.info("Seeding AI smart BOQ takeoff model...");
+      const items = [
+        { itemCode: "CIV-01", trade: "Civil & Flooring", description: "Italian Bottochino Marble flooring with diamond polishing", unit: "sqft", quantity: 5250, unitRate: 380, totalAmount: 1995000 },
+        { itemCode: "CEIL-01", trade: "False Ceiling", description: "Armstrong Mineral Fiber Acoustic False Ceiling 600x600mm", unit: "sqft", quantity: 4600, unitRate: 135, totalAmount: 621000 },
+        { itemCode: "GLZ-01", trade: "Glazing & Partitions", description: "Saint-Gobain 12mm Toughened Clear Glass Partitions", unit: "sqft", quantity: 1400, unitRate: 290, totalAmount: 406000 },
+        { itemCode: "HVAC-01", trade: "HVAC & Ventilation", description: "Daikin VRV Cassette Air Conditioning units with GI sheet ducting", unit: "TR", quantity: 31, unitRate: 52000, totalAmount: 1612000 },
+        { itemCode: "ELEC-01", trade: "Electrical & Data", description: "Havells FRLS Copper Wiring, Schneider modular switches", unit: "points", quantity: 111, unitRate: 1750, totalAmount: 194250 },
+        { itemCode: "FURN-01", trade: "Modular Joinery", description: "Linear modular workstations with acoustic fabric pinboards", unit: "seats", quantity: 66, unitRate: 19500, totalAmount: 1287000 },
+        { itemCode: "PNT-01", trade: "Finishing & Paint", description: "Asian Paints Royale Luxury Emulsion over wall putty", unit: "sqft", quantity: 13000, unitRate: 48, totalAmount: 624000 },
+      ];
+
+      await db.insert(boqTakeoffsTable).values({
+        projectId,
+        title: "Executive Office 5,000 Sqft Turnkey Specification",
+        promptText: "Grade-A corporate office with Italian marble, Armstrong acoustic ceiling, Saint-Gobain 12mm glass partitions, Daikin VRV, and 60 workstations.",
+        spaceType: "commercial_office",
+        carpetAreaSqft: "5000.00",
+        estimatedCost: "6739250.00",
+        takeoffItemsJson: JSON.stringify(items),
+        status: "generated",
+        createdById: 1,
+      });
+    }
+  } catch (err) {
+    logger.error({ err }, "ensureSprint6Seed failed");
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 9. MAIN SEED IF EMPTY (1 Golden Project & Full Multi-Role Workflow)
+// ─────────────────────────────────────────────────────────────────────────────
 export async function seedIfEmpty(): Promise<void> {
   try {
-    const [existingUser] = await db.select().from(usersTable).limit(1);
-    const [existingProject] = await db.select().from(projectsTable).limit(1);
-    if (existingUser && !existingProject) {
-      logger.info("Found partial user stub without projects, resetting users for full seed...");
-      await db.delete(usersTable);
-    } else if (existingUser) {
-      logger.info("Seed data already present, verifying warehouse & finance data...");
+    const existingUsers = await db.select().from(usersTable);
+    const projects = await db.select().from(projectsTable);
+
+    // Ensure QA/QC Engineer role user exists and Ananya Rao has qa_engineer assigned
+    let qaUser = existingUsers.find((u) => u.activeRole === "qa_engineer" || u.roles?.includes("qa_engineer"));
+    if (!existingUsers.some((u) => u.email === "meera.nair@kanak.in") && existingUsers.length > 0) {
+      const { hash: qaHash, salt: qaSalt } = hashPassword("Kanak@123");
+      await db
+        .insert(usersTable)
+        .ignore()
+        .values({
+          email: "meera.nair@kanak.in",
+          name: "Meera Nair",
+          avatarUrl: null,
+          passwordHash: qaHash,
+          passwordSalt: qaSalt,
+          phone: "+91 98211 11224",
+          designation: "Lead QA / QC Engineer",
+          department: "Quality Assurance & Control",
+          roles: ["qa_engineer", "viewer"],
+          activeRole: "qa_engineer",
+          status: "active",
+        });
+      const [insertedQa] = await db
+        .select()
+        .from(usersTable)
+        .where(eq(usersTable.email, "meera.nair@kanak.in"))
+        .limit(1);
+      if (insertedQa) qaUser = insertedQa;
+    }
+    const adminRec = existingUsers.find((u) => u.email === "ananya.rao@kanak.in");
+    if (adminRec && Array.isArray(adminRec.roles) && !adminRec.roles.includes("qa_engineer")) {
+      await db
+        .update(usersTable)
+        .set({ roles: [...adminRec.roles, "qa_engineer"] })
+        .where(eq(usersTable.id, adminRec.id));
+    }
+
+    // Ensure golden project & any existing projects have dual baselines and core role assignments populated
+    const pmUser = existingUsers.find((u) => u.roles?.includes("project_manager")) || existingUsers[1] || existingUsers[0];
+    const engUser = existingUsers.find((u) => u.roles?.includes("engineer")) || existingUsers[2] || existingUsers[0];
+    const supUser = existingUsers.find((u) => u.roles?.includes("supervisor")) || existingUsers[7] || existingUsers[0];
+
+    for (const p of projects) {
+      const updates: Record<string, unknown> = {};
+      if (!p.contractValue) updates.contractValue = p.budget || "62226650.00";
+      if (!p.approvedBudget) updates.approvedBudget = p.budget || "62226650.00";
+      if (!p.projectManagerId && pmUser) updates.projectManagerId = pmUser.id;
+      if (!p.siteEngineerId && engUser) updates.siteEngineerId = engUser.id;
+      if (!p.siteSupervisorId && supUser) updates.siteSupervisorId = supUser.id;
+      if (!p.qaEngineerId && (qaUser || engUser)) updates.qaEngineerId = (qaUser || engUser)!.id;
+      if (Object.keys(updates).length > 0) {
+        await db.update(projectsTable).set(updates).where(eq(projectsTable.id, p.id));
+      }
+    }
+
+    // Restore Project 232 for Lead 232 (Rajesh Kumar) if it was previously removed
+    const [lead232] = await db.select().from(leadsTable).where(eq(leadsTable.id, 232)).limit(1);
+    if (lead232) {
+      const [proj232] = await db.select().from(projectsTable).where(eq(projectsTable.id, 232)).limit(1);
+      if (!proj232) {
+        logger.info("Restoring converted Project 232 for Lead 232 (Rajesh Kumar) with final negotiated value...");
+        const [restored] = await insertReturning(db, projectsTable, {
+            id: 232,
+            name: "Rajesh Kumar — Commercial Building Construction",
+            type: "Commercial Building",
+            location: "Hinjewadi Phase 2, Pune, Maharashtra",
+            clientName: "RK Constructions Pvt. Ltd.",
+            startDate: "2026-11-20",
+            endDate: "2027-09-15",
+            budget: "6881200.00",
+            contractValue: "8000000.00",
+            approvedBudget: "6881200.00",
+            description: "Converted from lead LD-20261120-0009.",
+            status: "execution",
+            progress: 15,
+            teamSize: 24,
+            projectManagerId: pmUser?.id ?? 2,
+            siteEngineerId: engUser?.id ?? 3,
+            siteSupervisorId: supUser?.id ?? 8,
+            qaEngineerId: engUser?.id ?? 3,
+            createdById: existingUsers[0]?.id ?? 1,
+          });
+
+        if (restored) {
+          await db.update(leadsTable).set({ wonProjectId: restored.id, status: "won" }).where(eq(leadsTable.id, 232));
+          await db.insert(stakeholdersTable).values({
+            projectId: restored.id,
+            name: "Rajesh Kumar",
+            email: lead232.contactEmail || "rajesh.kumar@rkconstructions.com",
+            phone: lead232.contactPhone || "+91 98220 12345",
+            organization: "RK Constructions Pvt. Ltd.",
+            role: "Client",
+            accessLevel: "read",
+          });
+        }
+      }
+    }
+
+    if (existingUsers.length >= 10 && projects.length > 0) {
+      logger.info("Users and projects active, verifying supplementary tables...");
       await ensureWarehouseSeed();
       await ensureProcurementFlowSeed();
       await ensureFinanceSeed();
@@ -1871,851 +1757,833 @@ export async function seedIfEmpty(): Promise<void> {
       await ensureTrack3PettyCashSeed();
       await ensurePreConstructionSeed();
       await ensureRolesAndCompanySeed();
+      await ensureSprint4Seed();
+      await ensureSprint5Seed();
+      await ensureSprint6Seed();
+      await ensureSaasPlatformSeed();
       return;
     }
   } catch (error: any) {
-    logger.warn({ err: error?.message || error }, "Database not available, skipping seed");
-    return;
+    logger.warn({ err: error?.message || error }, "Database check failed, continuing with full seed...");
   }
-  
-  logger.info("Seeding database");
 
-  const [admin, pm, eng, acct, proc, viewer] = await db
+  logger.info("Executing clean single-project seed for all 10 roles...");
+
+  // Password for all seeded users
+  const { hash, salt } = hashPassword("Kanak@123");
+
+  // 1. Seed All 11 Users
+  await db
     .insert(usersTable)
+    .ignore()
     .values([
       {
         email: "ananya.rao@kanak.in",
         name: "Ananya Rao",
         avatarUrl: null,
+        passwordHash: hash,
+        passwordSalt: salt,
+        phone: "+91 98201 11223",
+        designation: "Managing Director & CEO",
+        department: "Executive Management",
         roles: [
           "admin",
           "project_manager",
           "sales_manager",
           "engineer",
+          "qa_engineer",
+          "supervisor",
+          "storekeeper",
+          "subcontractor",
           "accountant",
           "procurement_officer",
           "viewer",
         ],
         activeRole: "admin",
+        status: "active",
       },
       {
         email: "rohan.mehta@kanak.in",
         name: "Rohan Mehta",
         avatarUrl: null,
+        passwordHash: hash,
+        passwordSalt: salt,
+        phone: "+91 98202 22334",
+        designation: "Senior Project Manager",
+        department: "Operations & Projects",
         roles: ["project_manager", "viewer"],
         activeRole: "project_manager",
+        status: "active",
       },
       {
         email: "priya.iyer@kanak.in",
         name: "Priya Iyer",
         avatarUrl: null,
+        passwordHash: hash,
+        passwordSalt: salt,
+        phone: "+91 98203 33445",
+        designation: "Lead Site Engineer",
+        department: "Site Engineering",
         roles: ["engineer", "viewer"],
         activeRole: "engineer",
+        status: "active",
       },
       {
         email: "vikram.shah@kanak.in",
         name: "Vikram Shah",
         avatarUrl: null,
+        passwordHash: hash,
+        passwordSalt: salt,
+        phone: "+91 98204 44556",
+        designation: "Chief Financial Controller",
+        department: "Finance & Accounts",
         roles: ["accountant", "viewer"],
         activeRole: "accountant",
+        status: "active",
       },
       {
         email: "neha.kapoor@kanak.in",
         name: "Neha Kapoor",
         avatarUrl: null,
+        passwordHash: hash,
+        passwordSalt: salt,
+        phone: "+91 98205 55667",
+        designation: "Head of Procurement & Contracts",
+        department: "Supply Chain",
         roles: ["procurement_officer", "viewer"],
         activeRole: "procurement_officer",
+        status: "active",
       },
       {
         email: "arjun.singh@kanak.in",
         name: "Arjun Singh",
         avatarUrl: null,
+        passwordHash: hash,
+        passwordSalt: salt,
+        phone: "+91 98207 77889",
+        designation: "Senior Client Auditor",
+        department: "General Operations",
         roles: ["viewer"],
         activeRole: "viewer",
+        status: "active",
       },
       {
         email: "kavita.sharma@kanak.in",
         name: "Kavita Sharma",
         avatarUrl: null,
+        passwordHash: hash,
+        passwordSalt: salt,
+        phone: "+91 98206 66778",
+        designation: "VP - Business Development & Sales",
+        department: "Pre-Construction & Sales",
         roles: ["sales_manager", "viewer"],
         activeRole: "sales_manager",
+        status: "active",
       },
-    ])
-    .returning();
+      {
+        email: "rajesh.verma@kanak.in",
+        name: "Rajesh Verma",
+        avatarUrl: null,
+        passwordHash: hash,
+        passwordSalt: salt,
+        phone: "+91 98208 88990",
+        designation: "Senior Site Supervisor / Foreman",
+        department: "Field Operations & Supervision",
+        roles: ["supervisor", "viewer"],
+        activeRole: "supervisor",
+        status: "active",
+      },
+      {
+        email: "dinesh.patel@kanak.in",
+        name: "Dinesh Patel",
+        avatarUrl: null,
+        passwordHash: hash,
+        passwordSalt: salt,
+        phone: "+91 98209 99001",
+        designation: "Head Site Storekeeper",
+        department: "Supply Chain & Procurement",
+        roles: ["storekeeper", "procurement_officer", "viewer"],
+        activeRole: "storekeeper",
+        status: "active",
+      },
+      {
+        email: "apex.mep@turnkeypartners.com",
+        name: "Apex Engineering (Suresh Nair)",
+        avatarUrl: null,
+        passwordHash: hash,
+        passwordSalt: salt,
+        phone: "+91 98210 10102",
+        designation: "Subcontractor Supervisor - MEP & Finishes",
+        department: "Trade Contractors & Subcontractors",
+        roles: ["subcontractor", "viewer"],
+        activeRole: "subcontractor",
+        status: "active",
+      },
+      {
+        email: "meera.nair@kanak.in",
+        name: "Meera Nair",
+        avatarUrl: null,
+        passwordHash: hash,
+        passwordSalt: salt,
+        phone: "+91 98211 11224",
+        designation: "Lead QA / QC Engineer",
+        department: "Quality Assurance & Control",
+        roles: ["qa_engineer", "viewer"],
+        activeRole: "qa_engineer",
+        status: "active",
+      },
+    ]);
 
-  const today = new Date();
-  const ymd = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, "0")}${String(today.getDate()).padStart(2, "0")}`;
+  const allUsers = await db.select().from(usersTable);
+  const admin = allUsers.find((u: any) => u.email === "ananya.rao@kanak.in") || allUsers[0];
+  const pm = allUsers.find((u: any) => u.email === "rohan.mehta@kanak.in") || allUsers[0];
+  const eng = allUsers.find((u: any) => u.email === "priya.iyer@kanak.in") || allUsers[0];
+  const acct = allUsers.find((u: any) => u.email === "vikram.shah@kanak.in") || allUsers[0];
+  const proc = allUsers.find((u: any) => u.email === "neha.kapoor@kanak.in") || allUsers[0];
+  const viewer = allUsers.find((u: any) => u.email === "arjun.singh@kanak.in") || allUsers[0];
+  const sales = allUsers.find((u: any) => u.email === "kavita.sharma@kanak.in") || allUsers[0];
+  const supervisor = allUsers.find((u: any) => u.email === "rajesh.verma@kanak.in") || allUsers[0];
+  const storekeeper = allUsers.find((u: any) => u.email === "dinesh.patel@kanak.in") || allUsers[0];
+  const subcontractor = allUsers.find((u: any) => u.email === "apex.mep@turnkeypartners.com") || allUsers[0];
+  const qaEng = allUsers.find((u: any) => u.email === "meera.nair@kanak.in") || eng;
 
-  const leads = await db
-    .insert(leadsTable)
-    .values([
+  // 2. Seed EXACTLY ONE Project: Sentinel Tech Park — Phase 2
+  const [project] = await insertReturning(db, projectsTable, [
       {
-        leadNumber: `LD-${ymd}-0001`,
-        customerName: "Mahesh Bhatia",
-        company: "Lumina Hospitality Group",
-        contactEmail: "mahesh@luminahg.in",
-        contactPhone: "+91 98765 43210",
-        projectType: "Hotel Interior Fit-out",
-        location: "Bandra West, Mumbai",
-        budgetEstimate: "32500000",
-        leadSource: "Referral",
-        status: "qualified",
-        stage: "boq",
-        priority: "high",
+        name: "Sentinel Tech Park — Phase 2",
+        type: "Commercial Fit-out",
+        location: "Hinjewadi Phase 1, Pune, Maharashtra",
+        clientName: "Sentinel Realty Pvt Ltd",
+        startDate: "2026-01-15",
+        endDate: "2026-12-20",
+        budget: "62000000",
+        contractValue: "62000000.00",
+        approvedBudget: "54200000.00",
+        projectManagerId: pm?.id ?? 2,
+        siteEngineerId: eng?.id ?? 3,
+        siteSupervisorId: supervisor?.id ?? 8,
+        qaEngineerId: qaEng?.id ?? eng?.id ?? 3,
+        storekeeperId: storekeeper?.id,
+        subcontractorId: subcontractor?.id,
+        accountantId: acct?.id,
+        procurementOfficerId: proc?.id,
+        salesManagerId: sales?.id,
+        clientPmcId: viewer?.id,
+        pettyCashFloat: "50000.00",
+        description:
+          "180,000 sqft premium corporate office fit-out across 4 floors including executive suites, cafeteria, MEP services, and conference center.",
+        status: "execution",
+        progress: 48,
+        teamSize: 38,
+        createdById: admin!.id,
+      },
+    ]);
+
+  const projectId = project!.id;
+
+  // 2B. Seed Converted Project 232 for Lead Rajesh Kumar (LD-20261120-0009)
+  const existingLead232 = await db.select().from(leadsTable).where(eq(leadsTable.id, 232)).limit(1);
+  if (existingLead232.length === 0) {
+    try {
+      await db.insert(leadsTable).values([
+        {
+          id: 232,
+          leadNumber: "LD-20261120-0009",
+          customerName: "Rajesh Kumar",
+          company: "RK Constructions Pvt. Ltd.",
+          contactEmail: "rajesh.kumar@rkconstructions.com",
+          contactPhone: "+91 98220 12345",
+          projectType: "Commercial Building",
+          location: "Hinjewadi Phase 2, Pune, Maharashtra",
+          budgetEstimate: "8500000.00",
+          leadSource: "Direct Referral",
+          status: "won",
+          stage: "won",
+          priority: "urgent",
+          ownerId: pm?.id ?? 2,
+          expectedClosureDate: "2026-11-20",
+          wonProjectId: 232,
+          notes: "Converted to Project 232 with final negotiated amount of ₹80,00,000 and approved BOQ budget of ₹68,81,200.",
+        },
+      ]);
+
+      await db.insert(boqsTable).values({
+        leadId: 232,
+        version: 1,
+        status: "approved",
+        subtotal: "5831525.42",
+        taxTotal: "1049674.58",
+        marginTotal: "1166305.08",
+        grandTotal: "6881200.00",
+        createdById: admin!.id,
+        approvedById: admin!.id,
+      });
+
+      await db.insert(negotiationsTable).values({
+        leadId: 232,
+        roundNumber: 1,
+        revisedAmount: "8000000.00",
+        discountPercent: "5.88",
+        status: "approved",
+        requiresApproval: false,
+        notes: "Agreed lump sum contract value ₹80 Lakhs (tax inclusive). Approved by client director.",
+        createdById: pm?.id ?? 2,
+        approvedById: admin!.id,
+      });
+
+      await db.insert(projectsTable).values({
+        id: 232,
+        name: "Rajesh Kumar — Commercial Building Construction",
+        type: "Commercial Building",
+        location: "Hinjewadi Phase 2, Pune, Maharashtra",
+        clientName: "RK Constructions Pvt. Ltd.",
+        startDate: "2026-11-20",
+        endDate: "2027-09-15",
+        budget: "6881200.00",
+        contractValue: "8000000.00",
+        approvedBudget: "6881200.00",
+        description: "Commercial Building Construction converted from lead LD-20261120-0009.",
+        status: "execution",
+        progress: 15,
+        teamSize: 24,
+        projectManagerId: pm?.id ?? 2,
+        siteEngineerId: eng?.id ?? 3,
+        siteSupervisorId: supervisor?.id ?? 8,
+        qaEngineerId: eng?.id ?? 3,
+        pettyCashFloat: "50000.00",
+        createdById: admin!.id,
+      });
+    } catch (e: any) {
+      logger.warn({ err: e?.message }, "Project 232 seed note");
+    }
+  }
+
+  // 3. Pre-Construction Leads: 1 Won (converted to Sentinel Tech Park) + 1 Active Pipeline
+  await db.insert(leadsTable).ignore().values([
+      {
+        leadNumber: "LD-2026-WON",
+        customerName: "Girish Kulkarni",
+        company: "Sentinel Realty Pvt Ltd",
+        contactEmail: "g.kulkarni@sentinelrealty.in",
+        contactPhone: "+91 98201 55667",
+        projectType: "Commercial Fit-out",
+        location: "Hinjewadi Phase 1, Pune, Maharashtra",
+        budgetEstimate: "62000000",
+        leadSource: "Enterprise Direct",
+        status: "won",
+        stage: "won",
+        priority: "urgent",
         ownerId: pm!.id,
-        expectedClosureDate: "2026-06-15",
-        notes: "Boutique hotel renovation, 42 rooms.",
+        expectedClosureDate: "2026-01-10",
+        wonProjectId: projectId,
+        notes: "Awarded full design & build contract for Sentinel Tech Park Phase 2 after 3 rounds of competitive pitch.",
       },
       {
-        leadNumber: `LD-${ymd}-0002`,
-        customerName: "Sara D'Souza",
-        company: "Verde Workspaces",
-        contactEmail: "sara@verdews.com",
-        contactPhone: "+91 99887 65432",
-        projectType: "Office Build-out",
-        location: "Whitefield, Bengaluru",
-        budgetEstimate: "18000000",
-        leadSource: "Inbound web",
-        status: "contacted",
-        stage: "site_visit",
-        priority: "medium",
-        ownerId: pm!.id,
-        expectedClosureDate: "2026-07-30",
-        notes: "Two-floor co-working buildout.",
-      },
-      {
-        leadNumber: `LD-${ymd}-0003`,
-        customerName: "Ritesh Khanna",
-        company: "Northshore Residences",
-        contactEmail: "ritesh@northshore.in",
-        contactPhone: "+91 90000 11122",
-        projectType: "Residential Tower MEP",
-        location: "Powai, Mumbai",
-        budgetEstimate: "84000000",
-        leadSource: "Tender",
+        leadNumber: "LD-2026-INTAKE",
+        customerName: "Harshvardhan Singhania",
+        company: "Singhania Logistics Parks",
+        contactEmail: "h.singhania@singhanialogistics.com",
+        contactPhone: "+91 99300 22114",
+        projectType: "Automated Distribution Center",
+        location: "Bhiwandi Outer Ring, Thane",
+        budgetEstimate: "78000000",
+        leadSource: "Direct Enterprise Inquiry",
         status: "new",
         stage: "lead_creation",
         priority: "urgent",
-        ownerId: admin!.id,
-        expectedClosureDate: "2026-09-20",
-        notes: "EMD already deposited.",
+        ownerId: sales!.id,
+        expectedClosureDate: "2026-10-15",
+        notes: "320,000 sqft warehouse with heavy floor slab loading requirement (8 MT/sqm) and integrated fire sprinkler matrix.",
       },
-      {
-        leadNumber: `LD-${ymd}-0004`,
-        customerName: "Kavita Menon",
-        company: "Asha Healthcare",
-        contactEmail: "kavita@ashahc.org",
-        contactPhone: "+91 91234 55667",
-        projectType: "Hospital Wing Expansion",
-        location: "Koramangala, Bengaluru",
-        budgetEstimate: "56000000",
-        leadSource: "Referral",
-        status: "qualified",
-        stage: "negotiation",
-        priority: "high",
-        ownerId: pm!.id,
-        expectedClosureDate: "2026-08-10",
-        notes: "Two rounds of negotiation completed.",
-      },
-      {
-        leadNumber: `LD-${ymd}-0005`,
-        customerName: "Devansh Patel",
-        company: "Patel Logistics",
-        contactEmail: "devansh@patellog.in",
-        contactPhone: "+91 93456 11223",
-        projectType: "Warehouse Build",
-        location: "Bhiwandi, Maharashtra",
-        budgetEstimate: "22000000",
-        leadSource: "Cold outreach",
-        status: "lost",
-        stage: "negotiation",
-        priority: "low",
-        ownerId: admin!.id,
-        expectedClosureDate: "2026-04-01",
-        notes: "Lost to local contractor on price.",
-      },
-    ])
-    .returning();
+    ]);
+  const [wonLead, activeLead] = await Promise.all([
+    db.select().from(leadsTable).where(eq(leadsTable.leadNumber, "LD-2026-WON")).limit(1).then((r) => r[0]),
+    db.select().from(leadsTable).where(eq(leadsTable.leadNumber, "LD-2026-INTAKE")).limit(1).then((r) => r[0]),
+  ]);
 
+  // Lead Activities & Site Visit for Won Lead
   await db.insert(leadActivitiesTable).values([
     {
-      leadId: leads[0]!.id,
-      activityType: "call",
-      title: "Discovery call with Mahesh",
-      description:
-        "Walked through scope, timeline, and budget expectations. Decision-maker is the GM.",
-      createdById: pm!.id,
-    },
-    {
-      leadId: leads[0]!.id,
-      activityType: "email",
-      title: "Sent capability deck",
-      description: "Shared past hospitality projects portfolio.",
-      createdById: pm!.id,
-    },
-    {
-      leadId: leads[1]!.id,
+      leadId: wonLead!.id,
       activityType: "meeting",
-      title: "Walkthrough at Verde HQ",
-      description: "Toured both floors, took preliminary measurements.",
-      createdById: eng!.id,
+      title: "Commercial kick-off with Sentinel Realty PMO",
+      description: "Signed formal agreement and handed over structural drawings.",
+      createdById: admin!.id,
     },
     {
-      leadId: leads[3]!.id,
-      activityType: "note",
-      title: "Negotiation round 2 completed",
-      description: "Counter-offer at 5.5% discount sent.",
-      createdById: pm!.id,
+      leadId: activeLead!.id,
+      activityType: "call",
+      title: "Inbound RFP feasibility call with Harshvardhan Singhania",
+      description: "Clarified floor slab loading and docking bay spacing requirements.",
+      createdById: sales!.id,
     },
   ]);
 
   await db.insert(siteVisitsTable).values([
     {
-      leadId: leads[0]!.id,
-      visitDate: "2026-04-12",
+      leadId: wonLead!.id,
+      visitDate: "2025-12-18",
       visitTime: "10:30",
       engineerId: eng!.id,
-      siteAddress: "Pali Hill, Bandra West, Mumbai 400050",
-      latitude: 19.0596,
-      longitude: 72.8295,
-      measurements: "Total carpet area 18,400 sqft across 42 rooms + lobby.",
-      observations:
-        "Existing electrical needs full rework. HVAC ducting can be retained.",
+      siteAddress: "Plot 42, Hinjewadi Phase 1, Pune 411057",
+      latitude: 18.5913,
+      longitude: 73.7389,
+      measurements: "180,000 sqft across 4 floor plates. Clear ceiling height 3.85m.",
+      observations: "Bare shell structure ready. MEP riser shafts identified and accessible.",
       status: "completed",
-    },
-    {
-      leadId: leads[1]!.id,
-      visitDate: "2026-04-25",
-      visitTime: "14:00",
-      engineerId: eng!.id,
-      siteAddress: "ITPL Main Road, Whitefield, Bengaluru 560066",
-      latitude: 12.9698,
-      longitude: 77.7499,
-      measurements: "11,200 sqft per floor, 22,400 sqft total.",
-      observations: "Floor plates in shell condition, ready for fit-out.",
-      status: "pending",
     },
   ]);
 
   await db.insert(drawingsTable).values([
     {
-      leadId: leads[0]!.id,
-      fileName: "Lumina_Lobby_Concept_v3.pdf",
-      fileType: "application/pdf",
-      fileSize: 2840000,
-      version: 3,
+      leadId: wonLead!.id,
+      fileName: "Sentinel_Architectural_FloorPlan_Approved.dwg",
+      fileType: "application/dwg",
+      fileSize: 4850000,
+      version: 2,
       status: "approved",
-      reviewerComments: "Approved by client for BOQ stage.",
+      reviewerComments: "Approved by client architect Studio Morph.",
       uploadedById: eng!.id,
       reviewedById: pm!.id,
     },
     {
-      leadId: leads[0]!.id,
-      fileName: "Lumina_Room_Type_A_Rev2.dwg",
-      fileType: "application/dwg",
-      fileSize: 1520000,
-      version: 2,
-      status: "submitted",
-      uploadedById: eng!.id,
-    },
-    {
-      leadId: leads[3]!.id,
-      fileName: "Asha_Wing_HVAC_Plan_v1.pdf",
+      leadId: wonLead!.id,
+      fileName: "Sentinel_MEP_Schematic_Approved.pdf",
       fileType: "application/pdf",
-      fileSize: 3210000,
+      fileSize: 3200000,
       version: 1,
-      status: "draft",
-      uploadedById: eng!.id,
-    },
-  ]);
-
-  const [boq1] = await db
-    .insert(boqsTable)
-    .values({
-      leadId: leads[0]!.id,
-      version: 1,
-      status: "submitted",
-      createdById: pm!.id,
-    })
-    .returning();
-
-  const items: Array<{
-    qty: number;
-    up: number;
-    tax: number;
-    margin: number;
-    name: string;
-    cat: string;
-    unit: string;
-  }> = [
-    { qty: 42, up: 185000, tax: 18, margin: 12, name: "Guest room fit-out package", cat: "Interior", unit: "room" },
-    { qty: 1, up: 2400000, tax: 18, margin: 15, name: "Lobby millwork & finishes", cat: "Interior", unit: "lot" },
-    { qty: 18400, up: 65, tax: 18, margin: 10, name: "Vinyl flooring premium grade", cat: "Materials", unit: "sqft" },
-    { qty: 1, up: 1850000, tax: 18, margin: 14, name: "MEP electrical rework", cat: "MEP", unit: "lot" },
-  ];
-
-  let sub = 0,
-    taxT = 0,
-    marT = 0;
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i]!;
-    const base = it.qty * it.up;
-    const tax = (base * it.tax) / 100;
-    const mar = (base * it.margin) / 100;
-    const total = base + tax + mar;
-    sub += base;
-    taxT += tax;
-    marT += mar;
-    await db.insert(boqItemsTable).values({
-      boqId: boq1!.id,
-      itemName: it.name,
-      category: it.cat,
-      quantity: String(it.qty),
-      unit: it.unit,
-      unitPrice: String(it.up),
-      taxPercent: String(it.tax),
-      marginPercent: String(it.margin),
-      totalPrice: total.toFixed(2),
-      sortOrder: i,
-    });
-  }
-  const { eq } = await import("drizzle-orm");
-  await db
-    .update(boqsTable)
-    .set({
-      subtotal: sub.toFixed(2),
-      taxTotal: taxT.toFixed(2),
-      marginTotal: marT.toFixed(2),
-      grandTotal: (sub + taxT + marT).toFixed(2),
-    })
-    .where(eq(boqsTable.id, boq1!.id));
-
-  await db.insert(negotiationsTable).values([
-    {
-      leadId: leads[3]!.id,
-      roundNumber: 1,
-      revisedAmount: "53000000",
-      discountPercent: "5.36",
       status: "approved",
-      requiresApproval: false,
-      notes: "First counter accepted.",
-      createdById: pm!.id,
-      approvedById: admin!.id,
-    },
-    {
-      leadId: leads[3]!.id,
-      roundNumber: 2,
-      revisedAmount: "51500000",
-      discountPercent: "8.04",
-      status: "pending",
-      requiresApproval: true,
-      notes: "Awaiting admin approval — discount exceeds 5%.",
-      createdById: pm!.id,
+      reviewerComments: "Approved by fire safety & MEP consultants.",
+      uploadedById: eng!.id,
+      reviewedById: pm!.id,
     },
   ]);
 
-  const projects = await db
-    .insert(projectsTable)
-    .values([
-      {
-        name: "Sentinel Tech Park — Phase 2",
-        type: "Commercial Build-out",
-        location: "Hinjewadi, Pune",
-        clientName: "Sentinel Realty",
-        startDate: "2026-01-15",
-        endDate: "2026-12-20",
-        budget: "62000000",
-        description:
-          "180,000 sqft commercial build-out across two floor plates with shared amenities deck.",
-        status: "execution",
-        progress: 47,
-        teamSize: 38,
-        createdById: admin!.id,
-      },
-      {
-        name: "Citygate Residences",
-        type: "Residential MEP",
-        location: "Andheri East, Mumbai",
-        clientName: "Citygate Developers",
-        startDate: "2025-09-01",
-        endDate: "2026-08-30",
-        budget: "94000000",
-        description:
-          "MEP install across 24-floor residential tower. 188 apartments.",
-        status: "execution",
-        progress: 72,
-        teamSize: 52,
-        createdById: admin!.id,
-      },
-      {
-        name: "Asha Hospital East Wing",
-        type: "Healthcare Fit-out",
-        location: "Koramangala, Bengaluru",
-        clientName: "Asha Healthcare",
-        startDate: "2026-05-01",
-        endDate: "2027-02-28",
-        budget: "56000000",
-        description: "ICU, OT, and patient ward fit-out for 4-floor wing.",
-        status: "planning",
-        progress: 8,
-        teamSize: 12,
-        createdById: pm!.id,
-      },
-      {
-        name: "Northbrook Logistics Hub",
-        type: "Industrial",
-        location: "Bhiwandi, Maharashtra",
-        clientName: "Northbrook Group",
-        startDate: "2025-04-10",
-        endDate: "2026-03-15",
-        budget: "38000000",
-        description: "180,000 sqft warehouse with cold storage.",
-        status: "archived",
-        progress: 100,
-        teamSize: 22,
-        createdById: admin!.id,
-      },
-      {
-        name: "Maplewood Towers Lobby Refresh",
-        type: "Interior",
-        location: "Gurgaon, Haryana",
-        clientName: "Maplewood Society",
-        startDate: "2026-03-01",
-        endDate: "2026-05-30",
-        budget: "8500000",
-        description: "Premium lobby refresh across two towers.",
-        status: "procurement",
-        progress: 25,
-        teamSize: 8,
-        createdById: pm!.id,
-      },
-    ])
-    .returning();
-
+  // 4. Tasks (All tied to the 1 Project, distributed across statuses & roles)
   await db.insert(tasksTable).values([
     {
-      projectId: projects[0]!.id,
-      title: "Floor 4 ceiling grid installation",
-      description: "Install T-grid and integrate with HVAC diffusers.",
-      assignedToId: eng!.id,
-      startDate: "2026-04-15",
-      endDate: "2026-04-28",
-      priority: "high",
-      status: "in_progress",
-      progress: 60,
+      projectId: projectId,
+      title: "Fire sprinkler pressure testing & certification",
+      description: "Perform 12-hour hydrostatic pressure hold test on Level 3 loop.",
+      assignedToId: subcontractor!.id,
+      startDate: "2026-04-20",
+      endDate: "2026-05-05",
+      priority: "urgent",
+      status: "todo",
+      progress: 0,
       createdById: pm!.id,
     },
     {
-      projectId: projects[0]!.id,
-      title: "Procure flooring materials for Floor 5",
-      assignedToId: proc!.id,
-      startDate: "2026-04-20",
-      endDate: "2026-05-02",
+      projectId: projectId,
+      title: "Final acoustic fabric paneling in Boardroom",
+      description: "Install 24mm acoustic fabric wall panels in Level 4 executive boardroom.",
+      assignedToId: eng!.id,
+      startDate: "2026-04-22",
+      endDate: "2026-05-08",
       priority: "medium",
       status: "todo",
       progress: 0,
       createdById: pm!.id,
     },
     {
-      projectId: projects[0]!.id,
-      title: "Client snag review walkthrough",
-      assignedToId: pm!.id,
-      startDate: "2026-04-22",
-      endDate: "2026-04-22",
-      priority: "high",
-      status: "in_review",
-      progress: 80,
-      createdById: pm!.id,
-    },
-    {
-      projectId: projects[1]!.id,
-      title: "Riser shaft electrical pull",
-      assignedToId: eng!.id,
+      projectId: projectId,
+      title: "HVAC secondary ducting & VAV box commissioning",
+      description: "Complete secondary acoustic insulated duct run and calibrate motorized VAV units.",
+      assignedToId: subcontractor!.id,
       startDate: "2026-04-10",
-      endDate: "2026-05-10",
+      endDate: "2026-05-02",
       priority: "high",
       status: "in_progress",
-      progress: 55,
+      progress: 60,
       createdById: pm!.id,
     },
     {
-      projectId: projects[1]!.id,
-      title: "Floors 18-20 plumbing test",
-      assignedToId: eng!.id,
-      startDate: "2026-04-18",
-      endDate: "2026-04-24",
+      projectId: projectId,
+      title: "Electrical cabling & DB termination - Level 3",
+      description: "Pull 4mm & 6mm copper wires through conduits and terminate at Sub-DB 3A.",
+      assignedToId: supervisor!.id,
+      startDate: "2026-04-12",
+      endDate: "2026-04-29",
+      priority: "high",
+      status: "in_progress",
+      progress: 45,
+      createdById: pm!.id,
+    },
+    {
+      projectId: projectId,
+      title: "Glass partition framing - Executive cabins",
+      description: "Erect slimline black powder-coated aluminium frames for 12 executive cabins.",
+      assignedToId: supervisor!.id,
+      startDate: "2026-04-15",
+      endDate: "2026-05-04",
       priority: "medium",
+      status: "in_progress",
+      progress: 70,
+      createdById: pm!.id,
+    },
+    {
+      projectId: projectId,
+      title: "Floor tile grouting & joint sealing - Cafeteria",
+      description: "Epoxy grouting of 600x600 vitrified floor tiles across cafeteria dining area.",
+      assignedToId: eng!.id,
+      startDate: "2026-04-05",
+      endDate: "2026-04-25",
+      priority: "medium",
+      status: "in_review",
+      progress: 90,
+      createdById: pm!.id,
+    },
+    {
+      projectId: projectId,
+      title: "Core civil layout & lightweight blockwork",
+      description: "Complete 150mm AAC block partitions for all service shafts and rest rooms.",
+      assignedToId: eng!.id,
+      startDate: "2026-01-20",
+      endDate: "2026-03-15",
+      priority: "high",
       status: "completed",
       progress: 100,
       createdById: pm!.id,
     },
     {
-      projectId: projects[2]!.id,
-      title: "Site mobilization plan",
-      assignedToId: pm!.id,
-      startDate: "2026-04-25",
-      endDate: "2026-05-05",
+      projectId: projectId,
+      title: "Primary chilled water riser installation",
+      description: "Weld and pressure-test 150mm MS Class-C chilled water pipes from terrace to Level 1.",
+      assignedToId: subcontractor!.id,
+      startDate: "2026-02-01",
+      endDate: "2026-03-28",
       priority: "high",
-      status: "todo",
-      progress: 10,
+      status: "completed",
+      progress: 100,
       createdById: pm!.id,
     },
   ]);
 
+  // 5. Punch List Items (Snags)
+  await db.insert(punchListItemsTable).values([
+    {
+      projectId: projectId,
+      title: "Level 3 meeting room drywall corner joint hairline crack",
+      description: "Tape and re-skim corner joint with paper tape before primer coat.",
+      category: "drywall",
+      priority: "minor",
+      status: "open",
+      assignedToId: supervisor!.id,
+      dueDate: "2026-05-02",
+      createdById: eng!.id,
+    },
+    {
+      projectId: projectId,
+      title: "Executive washroom sensor faucet low water pressure",
+      description: "Check inline cartridge filter and balance pressure valve.",
+      category: "plumbing",
+      priority: "major",
+      status: "in_progress",
+      assignedToId: subcontractor!.id,
+      dueDate: "2026-04-30",
+      createdById: eng!.id,
+    },
+    {
+      projectId: projectId,
+      title: "Server room FM200 fire nozzle clearance adjusted",
+      description: "Shifted nozzle 200mm away from cable tray per NFPA standards.",
+      category: "fire_safety",
+      priority: "critical",
+      status: "resolved",
+      assignedToId: subcontractor!.id,
+      dueDate: "2026-04-20",
+      resolvedAt: new Date(),
+      resolvedById: eng!.id,
+      createdById: eng!.id,
+    },
+  ]);
+
+  // 6. Field Operations: Daily Progress Report (DPR), Supervisor Muster & Attendance
+  const dprMeta = {
+    projectId,
+    date: new Date().toISOString().split("T")[0],
+    weather: "sunny",
+    temperature: "32°C",
+    workExecuted: "Level 3 false ceiling perimeter channel framing (450 Rft). Level 2 floor tile laying cafeteria area (380 sqft).",
+    workCompleted: "Level 3 false ceiling perimeter channel framing (450 Rft). Level 2 floor tile laying cafeteria area (380 sqft).",
+    skilledLabour: 27,
+    unSkilledLabour: 14,
+    totalLabour: 41,
+    laborHeadcount: {
+      masons: 6,
+      carpenters: 8,
+      barBenders: 5,
+      painters: 4,
+      electricians: 4,
+      helpers: 14,
+      total: 41,
+    },
+    hindrances: "None. Material delivery on schedule.",
+    delaysNotes: "None. Material delivery on schedule.",
+    status: "submitted",
+    submittedById: eng!.id,
+    submittedByName: eng!.name,
+  };
+
+  const supervisorMeta = {
+    projectId,
+    date: new Date().toISOString().split("T")[0],
+    gangHeadcount: {
+      masons: 6,
+      carpenters: 8,
+      barBenders: 5,
+      painters: 4,
+      electricians: 4,
+      helpers: 14,
+    },
+    workDone: [
+      { trade: "Vitrified Tiling", quantity: 180, unit: "sqft", location: "Cafeteria Floor" },
+      { trade: "Drywall Partitions", quantity: 85, unit: "Rft", location: "Level 3 Corridor" },
+    ],
+    supervisorId: supervisor!.id,
+  };
+
+  await db.insert(communicationsTable).values([
+    {
+      projectId,
+      communicationType: "dpr",
+      subject: `DPR - Sentinel Tech Park - ${new Date().toISOString().split("T")[0]} [STATUS: submitted]`,
+      content: `[DPR_META]${JSON.stringify(dprMeta)}[/DPR_META]\n\nDaily Progress Report submitted by Lead Site Engineer Priya Iyer. Weather: Sunny 32°C, 41 workmen mobilized on site. Ready for PM approval.`,
+      communicationDate: new Date(),
+      participants: "Priya Iyer, Rohan Mehta",
+      createdById: eng!.id,
+    },
+    {
+      projectId,
+      communicationType: "note",
+      subject: `Gang Muster Log - ${new Date().toISOString().split("T")[0]}`,
+      content: `[SUPERVISOR_LOG]${JSON.stringify(supervisorMeta)}[/SUPERVISOR_LOG]\n\nTrade labor muster headcount verified by Site Supervisor Rajesh Verma. 41 workmen on duty.`,
+      communicationDate: new Date(),
+      participants: "Rajesh Verma",
+      createdById: supervisor!.id,
+    },
+    {
+      projectId,
+      communicationType: "site_attendance",
+      subject: `Site Attendance Check-In - ${new Date().toISOString().split("T")[0]}`,
+      content: `[ATTENDANCE_META]${JSON.stringify({ userId: eng!.id, status: "checked_in", checkInTime: new Date().toISOString(), location: "18.5913, 73.7389" })}[/ATTENDANCE_META]`,
+      communicationDate: new Date(),
+      participants: eng!.name,
+      createdById: eng!.id,
+    },
+    {
+      projectId,
+      communicationType: "site_attendance",
+      subject: `Site Attendance Check-In - ${new Date().toISOString().split("T")[0]}`,
+      content: `[ATTENDANCE_META]${JSON.stringify({ userId: supervisor!.id, status: "checked_in", checkInTime: new Date().toISOString(), location: "18.5913, 73.7389" })}[/ATTENDANCE_META]`,
+      communicationDate: new Date(),
+      participants: supervisor!.name,
+      createdById: supervisor!.id,
+    },
+  ]);
+
+  // 7. Budget Items (Cost breakdown for ₹6.20 Cr Sentinel Tech Park)
   await db.insert(budgetItemsTable).values([
     {
-      projectId: projects[0]!.id,
-      costCode: "MAT-100",
-      description: "Materials — flooring & finishes",
-      budgeted: "12500000",
-      actual: "5800000",
-      committed: "3200000",
+      projectId,
+      costCode: "CIVIL-100",
+      description: "Civil, Drywall Partitions & Masonry",
+      budgeted: "16500000",
+      actual: "14200000",
+      committed: "1200000",
     },
     {
-      projectId: projects[0]!.id,
-      costCode: "LAB-200",
-      description: "Labor — civil & MEP",
-      budgeted: "18000000",
-      actual: "9400000",
-      committed: "0",
+      projectId,
+      costCode: "ELEC-200",
+      description: "Electrical Power, Lighting & DBs",
+      budgeted: "14500000",
+      actual: "6800000",
+      committed: "2400000",
     },
     {
-      projectId: projects[0]!.id,
-      costCode: "EQP-300",
-      description: "Equipment rental",
-      budgeted: "4200000",
-      actual: "1850000",
-      committed: "600000",
-    },
-    {
-      projectId: projects[0]!.id,
-      costCode: "SUB-400",
-      description: "Subcontractor — HVAC",
-      budgeted: "9800000",
-      actual: "4200000",
-      committed: "2100000",
-    },
-    {
-      projectId: projects[1]!.id,
-      costCode: "MAT-100",
-      description: "Materials — MEP",
-      budgeted: "28000000",
-      actual: "21000000",
+      projectId,
+      costCode: "HVAC-300",
+      description: "HVAC VRV Systems & Ducting",
+      budgeted: "18500000",
+      actual: "9200000",
       committed: "3500000",
     },
     {
-      projectId: projects[1]!.id,
-      costCode: "LAB-200",
-      description: "Labor — install",
-      budgeted: "32000000",
-      actual: "23000000",
-      committed: "0",
+      projectId,
+      costCode: "FIN-400",
+      description: "Interior Finishes, Flooring & Ceiling",
+      budgeted: "8500000",
+      actual: "4200000",
+      committed: "1800000",
+    },
+    {
+      projectId,
+      costCode: "FIRE-500",
+      description: "Fire Fighting & Safety Sprinklers",
+      budgeted: "4000000",
+      actual: "1800000",
+      committed: "800000",
     },
   ]);
 
-  await db.insert(raBillsTable).values([
-    {
-      projectId: projects[0]!.id,
-      billNumber: "RA-SEN-001",
-      description: "Milestone 1: Civil & shell ready",
-      amount: "12000000",
-      milestone: "Civil shell completion",
-      status: "approved",
-      createdById: pm!.id,
-    },
-    {
-      projectId: projects[0]!.id,
-      billNumber: "RA-SEN-002",
-      description: "Milestone 2: MEP rough-in",
-      amount: "9500000",
-      milestone: "MEP rough-in",
-      status: "submitted",
-      createdById: pm!.id,
-    },
-    {
-      projectId: projects[1]!.id,
-      billNumber: "RA-CTY-005",
-      description: "Floors 1-12 MEP complete",
-      amount: "18000000",
-      milestone: "Lower 12 floors complete",
-      status: "invoiced",
-      createdById: pm!.id,
-    },
-  ]);
+  // 8. Running Account (RA) Bills - Client Billing Track 1
+  const [ra1, ra2, ra3] = await insertReturning(db, raBillsTable, [
+      {
+        projectId,
+        billNumber: "RA-SEN-2026-001",
+        milestone: "Civil Shell & Core Blockwork Completed",
+        description: "Certified progress bill for core civil structure and perimeter masonry.",
+        workCompletionPercent: "100.00",
+        grossAmount: "7500000",
+        retentionPercent: "5.00",
+        retentionAmount: "375000",
+        advanceDeduction: "0",
+        netBillableAmount: "7125000",
+        amount: "7125000",
+        supportingDocsUrl: "JMS_Civil_Blockwork_Core.pdf, Concrete_Strength_Cert.pdf",
+        status: "paid",
+        pmApprovedById: admin!.id,
+        pmApprovedAt: new Date(),
+        createdById: admin!.id,
+      },
+      {
+        projectId,
+        billNumber: "RA-SEN-2026-002",
+        milestone: "MEP Primary Risers & Secondary Ducting 50%",
+        description: "Running bill for electrical shafts and HVAC VRV refrigerant lines.",
+        workCompletionPercent: "50.00",
+        grossAmount: "6000000",
+        retentionPercent: "5.00",
+        retentionAmount: "300000",
+        advanceDeduction: "0",
+        netBillableAmount: "5700000",
+        amount: "5700000",
+        supportingDocsUrl: "JMS_MEP_Shafts_F1_4.pdf, Pressure_Test_Sheet.pdf",
+        status: "invoiced",
+        pmApprovedById: admin!.id,
+        pmApprovedAt: new Date(),
+        createdById: admin!.id,
+      },
+      {
+        projectId,
+        billNumber: "RA-SEN-2026-003",
+        milestone: "False Ceiling Framing & Level 3 Electrical Termination",
+        description: "Submitted for client PMC verification and joint measurement review.",
+        workCompletionPercent: "25.00",
+        grossAmount: "4500000",
+        retentionPercent: "5.00",
+        retentionAmount: "225000",
+        advanceDeduction: "0",
+        netBillableAmount: "4275000",
+        amount: "4275000",
+        supportingDocsUrl: "JMS_Ceiling_L3_Draft.pdf",
+        status: "submitted",
+        createdById: admin!.id,
+      },
+    ]);
 
-  await db.insert(expensesTable).values([
-    {
-      projectId: projects[0]!.id,
-      description: "Site office cabin rental — April",
-      amount: "85000",
-      category: "equipment",
-      expenseDate: "2026-04-01",
-      status: "approved",
-      submittedById: eng!.id,
-      approvedById: pm!.id,
-    },
-    {
-      projectId: projects[0]!.id,
-      description: "Steel rebar advance",
-      amount: "1240000",
-      category: "materials",
-      expenseDate: "2026-04-08",
-      status: "approved",
-      submittedById: proc!.id,
-      approvedById: pm!.id,
-    },
-    {
-      projectId: projects[1]!.id,
-      description: "Crane operator — week 14",
-      amount: "320000",
-      category: "labor",
-      expenseDate: "2026-04-12",
-      status: "submitted",
-      submittedById: eng!.id,
-    },
-    {
-      projectId: projects[1]!.id,
-      description: "HVAC subcontractor advance",
-      amount: "2800000",
-      category: "subcontractor",
-      expenseDate: "2026-04-15",
-      status: "draft",
-      submittedById: proc!.id,
-    },
-  ]);
-
+  // 9. Client Tax Invoices (linked to RA Bills with 18% GST)
   await db.insert(invoicesTable).values([
     {
-      projectId: projects[0]!.id,
-      invoiceNumber: "INV-2026-0042",
-      clientName: "Sentinel Realty",
-      amount: "12000000",
-      invoiceDate: "2026-03-15",
-      dueDate: "2026-04-14",
-      paymentDate: "2026-04-10",
+      projectId,
+      raBillId: ra1!.id,
+      invoiceNumber: "INV-2026-001",
+      clientName: "Sentinel Realty Pvt Ltd",
+      amount: "7125000",
+      taxRate: "18.00",
+      taxAmount: "1282500",
+      totalWithTax: "8407500",
+      gstin: "27AABCK1234F1Z5",
+      invoiceDate: "2026-02-28",
+      dueDate: "2026-03-30",
+      paymentDate: "2026-03-25",
       reconciled: true,
       status: "paid",
     },
     {
-      projectId: projects[1]!.id,
-      invoiceNumber: "INV-2026-0048",
-      clientName: "Citygate Developers",
-      amount: "18000000",
-      invoiceDate: "2026-03-28",
-      dueDate: "2026-04-27",
+      projectId,
+      raBillId: ra2!.id,
+      invoiceNumber: "INV-2026-002",
+      clientName: "Sentinel Realty Pvt Ltd",
+      amount: "5700000",
+      taxRate: "18.00",
+      taxAmount: "1026000",
+      totalWithTax: "6726000",
+      gstin: "27AABCK1234F1Z5",
+      invoiceDate: "2026-04-10",
+      dueDate: "2026-05-10",
       reconciled: false,
       status: "sent",
     },
-    {
-      projectId: projects[1]!.id,
-      invoiceNumber: "INV-2026-0031",
-      clientName: "Citygate Developers",
-      amount: "9400000",
-      invoiceDate: "2026-02-10",
-      dueDate: "2026-03-12",
-      reconciled: false,
-      status: "overdue",
-    },
   ]);
 
-  const vendors = await db
-    .insert(vendorsTable)
-    .values([
+  // 10. Vendors List (Top construction & MEP partners)
+  const [vUltratech, vTata, vHavells, vDaikin, vKajaria, vAsian] = await insertReturning(db, vendorsTable, [
       {
-        name: "Aarav Steel & Cement",
-        contactPerson: "Aarav Joshi",
-        email: "aarav@aaravsc.in",
-        phone: "+91 90909 12345",
-        address: "MIDC Bhosari, Pune",
+        name: "UltraTech Cement Ltd",
+        contactPerson: "Rajiv Saxena",
+        email: "rajiv.saxena@ultratech.com",
+        phone: "+91 98200 11221",
+        address: "Ahura Centre, Andheri East, Mumbai",
         category: "Materials",
-        rating: "4.6",
-        status: "active",
-      },
-      {
-        name: "Polaris Electricals",
-        contactPerson: "Sneha Pillai",
-        email: "sneha@polariselec.in",
-        phone: "+91 98989 22220",
-        address: "Peenya, Bengaluru",
-        category: "MEP",
-        rating: "4.3",
-        status: "active",
-      },
-      {
-        name: "Helios HVAC Systems",
-        contactPerson: "Karan Bedi",
-        email: "karan@helioshvac.in",
-        phone: "+91 91919 55444",
-        address: "Andheri MIDC, Mumbai",
-        category: "HVAC",
         rating: "4.8",
         status: "active",
       },
       {
-        name: "Ridgeline Interiors",
-        contactPerson: "Maya Nair",
-        email: "maya@ridgeline.in",
-        phone: "+91 93939 33330",
-        address: "HSR Layout, Bengaluru",
-        category: "Interior",
-        rating: "4.1",
+        name: "Tata Tiscon Steels",
+        contactPerson: "Alok Sengupta",
+        email: "alok.s@tatasteel.com",
+        phone: "+91 98200 22332",
+        address: "Bombay House, Fort, Mumbai",
+        category: "Materials",
+        rating: "4.9",
         status: "active",
       },
       {
-        name: "Sahyadri Tools Rental",
-        contactPerson: "Imran Sheikh",
-        email: "imran@sahyadritools.in",
-        phone: "+91 95959 77770",
-        address: "Bhiwandi, Maharashtra",
-        category: "Equipment",
-        rating: "3.9",
-        status: "inactive",
-      },
-    ])
-    .returning();
-
-  const matReqs = await db
-    .insert(materialRequestsTable)
-    .values([
-      {
-        projectId: projects[0]!.id,
-        title: "Vinyl flooring — Floor 5",
-        description: "Premium grade, 12,000 sqft.",
-        quantity: "12000",
-        unit: "sqft",
-        status: "rfq_sent",
-        createdById: eng!.id,
+        name: "Havells India Enterprise",
+        contactPerson: "Manish Chawla",
+        email: "manish.chawla@havells.com",
+        phone: "+91 98200 33443",
+        address: "QRG Towers, Noida, UP",
+        category: "MEP",
+        rating: "4.7",
+        status: "active",
       },
       {
-        projectId: projects[0]!.id,
-        title: "Suspended ceiling tiles — Floors 4-6",
-        quantity: "8500",
-        unit: "sqft",
-        status: "approved",
-        createdById: eng!.id,
+        name: "Daikin Airconditioning India",
+        contactPerson: "Kenji Sato / Rohit Roy",
+        email: "rohit.roy@daikinindia.com",
+        phone: "+91 98200 44554",
+        address: "DLF Cyber City, Gurugram",
+        category: "HVAC",
+        rating: "4.9",
+        status: "active",
       },
       {
-        projectId: projects[1]!.id,
-        title: "Copper wiring 4mm — riser shaft",
-        quantity: "4500",
-        unit: "m",
-        status: "pending",
-        createdById: eng!.id,
-      },
-    ])
-    .returning();
-
-  const [rfq1] = await db
-    .insert(rfqsTable)
-    .values({
-      projectId: projects[0]!.id,
-      materialRequestId: matReqs[0]!.id,
-      title: "Vinyl flooring — Floor 5 (12,000 sqft premium)",
-      description:
-        "Need premium-grade vinyl flooring with 10-year warranty. Delivery to Hinjewadi site.",
-      status: "quotes_received",
-      createdById: proc!.id,
-    })
-    .returning();
-
-  await db.insert(quotationsTable).values([
-    {
-      rfqId: rfq1!.id,
-      vendorId: vendors[0]!.id,
-      amount: "780000",
-      deliveryDays: 14,
-      notes: "Includes installation labor.",
-      isSelected: false,
-    },
-    {
-      rfqId: rfq1!.id,
-      vendorId: vendors[3]!.id,
-      amount: "742000",
-      deliveryDays: 18,
-      notes: "Material only. 10-year warranty included.",
-      isSelected: true,
-    },
-    {
-      rfqId: rfq1!.id,
-      vendorId: vendors[1]!.id,
-      amount: "815000",
-      deliveryDays: 10,
-      notes: "Premium German brand, fastest delivery.",
-      isSelected: false,
-    },
-  ]);
-
-  await db.update(rfqsTable).set({ status: "awarded" }).where(eq(rfqsTable.id, rfq1!.id));
-
-  await db.insert(rfqsTable).values({
-    projectId: projects[1]!.id,
-    title: "Copper wiring 4mm — 4500m",
-    description: "For riser shaft electrical pull.",
-    status: "draft",
-    createdById: proc!.id,
-  });
-
-  const pos = await db
-    .insert(purchaseOrdersTable)
-    .values([
-      {
-        projectId: projects[0]!.id,
-        vendorId: vendors[3]!.id,
-        poNumber: "PO-SEN-2026-014",
-        description: "Vinyl flooring — Floor 5, 12000 sqft.",
-        totalAmount: "742000",
-        deliveryDate: "2026-05-10",
-        status: "acknowledged",
-        inspectionStatus: "pending",
-        createdById: proc!.id,
+        name: "Kajaria Ceramics Ltd",
+        contactPerson: "Ashok Singhal",
+        email: "ashok.s@kajariaceramics.com",
+        phone: "+91 98200 55665",
+        address: "J1/B1 Extension, Mohan Co-op, New Delhi",
+        category: "Finishes",
+        rating: "4.6",
+        status: "active",
       },
       {
-        projectId: projects[0]!.id,
-        vendorId: vendors[1]!.id,
-        poNumber: "PO-SEN-2026-015",
-        description: "MEP electrical rework materials.",
-        totalAmount: "1820000",
-        deliveryDate: "2026-04-30",
-        status: "in_transit",
-        inspectionStatus: "pending",
-        createdById: proc!.id,
+        name: "Asian Paints Pro Contracting",
+        contactPerson: "Sunil Kothari",
+        email: "sunil.kothari@asianpaints.com",
+        phone: "+91 98200 66776",
+        address: "Santacruz East, Mumbai",
+        category: "Finishes",
+        rating: "4.5",
+        status: "active",
       },
-      {
-        projectId: projects[1]!.id,
-        vendorId: vendors[2]!.id,
-        poNumber: "PO-CTY-2026-009",
-        description: "HVAC chillers — 4 units.",
-        totalAmount: "4800000",
-        deliveryDate: "2026-04-12",
-        status: "delivered",
-        inspectionStatus: "passed",
-        createdById: proc!.id,
-      },
-    ])
-    .returning();
+    ]);
 
-  await db.insert(vendorInvoicesTable).values([
-    {
-      projectId: projects[1]!.id,
-      vendorId: vendors[2]!.id,
-      purchaseOrderId: pos[2]!.id,
-      invoiceNumber: "HVAC-2026-018",
-      amount: "4800000",
-      status: "matched",
-    },
-    {
-      projectId: projects[0]!.id,
-      vendorId: vendors[1]!.id,
-      purchaseOrderId: pos[1]!.id,
-      invoiceNumber: "POL-INV-2026-204",
-      amount: "1850000",
-      discrepancyNotes: "Invoiced amount exceeds PO by INR 30,000.",
-      status: "discrepancy",
-    },
-  ]);
-
+  // 11. Materials Inventory (Central Warehouse + Sentinel Tech Park Site)
   await db.insert(materialsTable).values([
-    // Central In-House Warehouse stock
+    // Central In-House Warehouse
     {
       projectId: null,
       name: "Cement — OPC 53 grade",
@@ -2768,71 +2636,86 @@ export async function seedIfEmpty(): Promise<void> {
       reorderLevel: "800",
       unitCost: "55",
     },
-    // Project Site stocks
+    // Sentinel Tech Park Site Store
     {
-      projectId: projects[0]!.id,
+      projectId,
       name: "Cement — OPC 53 grade",
       unit: "bag",
       locationType: "site",
-      locationName: "Hinjewadi Tech Park Site Store",
-      quantityOnHand: "320",
-      quantityCommitted: "180",
-      quantityConsumed: "1240",
-      minimumStock: "200",
-      reorderLevel: "250",
+      locationName: "Sentinel Tech Park Site Store",
+      quantityOnHand: "180",
+      quantityCommitted: "50",
+      quantityConsumed: "1450",
+      minimumStock: "100",
+      reorderLevel: "150",
       unitCost: "380",
     },
     {
-      projectId: projects[0]!.id,
+      projectId,
       name: "TMT steel bars 12mm",
       unit: "kg",
       locationType: "site",
-      locationName: "Hinjewadi Tech Park Site Store",
-      quantityOnHand: "1850",
-      quantityCommitted: "900",
-      quantityConsumed: "8200",
-      minimumStock: "2000",
-      reorderLevel: "2500",
+      locationName: "Sentinel Tech Park Site Store",
+      quantityOnHand: "1650",
+      quantityCommitted: "400",
+      quantityConsumed: "7800",
+      minimumStock: "1000",
+      reorderLevel: "1500",
       unitCost: "68",
     },
     {
-      projectId: projects[1]!.id,
-      name: "PVC conduit 25mm",
-      unit: "m",
-      locationType: "site",
-      locationName: "Bandra Commercial Complex Site",
-      quantityOnHand: "640",
-      quantityCommitted: "0",
-      quantityConsumed: "5400",
-      minimumStock: "500",
-      reorderLevel: "600",
-      unitCost: "28",
-    },
-    {
-      projectId: projects[1]!.id,
+      projectId,
       name: "Copper wire 4mm",
       unit: "m",
       locationType: "site",
-      locationName: "Bandra Commercial Complex Site",
-      quantityOnHand: "120",
-      quantityCommitted: "4500",
-      quantityConsumed: "12800",
-      minimumStock: "300",
-      reorderLevel: "400",
+      locationName: "Sentinel Tech Park Site Store",
+      quantityOnHand: "450",
+      quantityCommitted: "200",
+      quantityConsumed: "3200",
+      minimumStock: "200",
+      reorderLevel: "300",
       unitCost: "115",
+    },
+    {
+      projectId,
+      name: "Vitrified Tiles 600x600",
+      unit: "sqft",
+      locationType: "site",
+      locationName: "Sentinel Tech Park Site Store",
+      quantityOnHand: "850",
+      quantityCommitted: "300",
+      quantityConsumed: "4200",
+      minimumStock: "300",
+      reorderLevel: "500",
+      unitCost: "55",
+    },
+    {
+      projectId,
+      name: "Emulsion Paint White",
+      unit: "L",
+      locationType: "site",
+      locationName: "Sentinel Tech Park Site Store",
+      quantityOnHand: "320",
+      quantityCommitted: "100",
+      quantityConsumed: "600",
+      minimumStock: "100",
+      reorderLevel: "150",
+      unitCost: "240",
     },
   ]);
 
-  await db.insert(stockTransfersTable).values([
+  // 12. Stock Transfers (Warehouse to Site)
+  await db.insert(stockTransfersTable).ignore().values([
     {
       transferNumber: "TR-20260515-0001",
       materialName: "Cement — OPC 53 grade",
       fromProjectId: null,
-      toProjectId: projects[0]!.id,
+      toProjectId: projectId,
       quantity: "150",
       unit: "bag",
-      status: "dispatched",
+      status: "completed",
       dispatchDate: new Date(),
+      receivedDate: new Date(),
       notes: "Internal stock transfer from central warehouse for Tower 2 foundation.",
       createdById: proc!.id,
     },
@@ -2840,273 +2723,563 @@ export async function seedIfEmpty(): Promise<void> {
       transferNumber: "TR-20260518-0002",
       materialName: "Copper wire 4mm",
       fromProjectId: null,
-      toProjectId: projects[1]!.id,
+      toProjectId: projectId,
       quantity: "200",
       unit: "m",
-      status: "pending",
-      notes: "Transfer scheduled for electrical riser work.",
+      status: "dispatched",
+      dispatchDate: new Date(),
+      notes: "Transfer dispatched for Level 3 electrical riser cabling.",
       createdById: proc!.id,
     },
   ]);
 
-  await db.insert(financialInstrumentsTable).values([
+  // 13. Material Requests
+  const [mr1] = await insertReturning(db, materialRequestsTable, [
+      {
+        projectId,
+        title: "150 bags OPC-53 Cement for Level 4 screed",
+        description: "Urgent site requirement for floor leveling before vitrified tiling.",
+        quantity: "150",
+        unit: "bag",
+        status: "approved",
+        priority: "high",
+        requiredByDate: "2026-05-15",
+        createdById: eng!.id,
+        approvedById: pm!.id,
+        approvedAt: new Date(),
+      },
+      {
+        projectId,
+        title: "Modular acoustic ceiling tiles 600x600 — 800 sqft",
+        description: "Armstrong mineral fiber tiles for 3rd floor conference rooms.",
+        quantity: "800",
+        unit: "sqft",
+        status: "pending",
+        priority: "medium",
+        requiredByDate: "2026-05-25",
+        createdById: supervisor!.id,
+      },
+    ]);
+
+  // 14. RFQ & Quotations
+  const [rfq1] = await insertReturning(db, rfqsTable, {
+      projectId,
+      materialRequestId: mr1!.id,
+      title: "VRV 10HP Outdoor Condensing Units & High-Wall Inverters",
+      description: "Air-cooled VRV IV system for Level 3 & Level 4 meeting zones.",
+      status: "awarded",
+      deadlineDate: "2026-05-01",
+      createdById: proc!.id,
+    });
+
+  await db.insert(quotationsTable).values([
     {
-      projectId: projects[1]!.id,
-      instrumentType: "emd",
-      amount: "940000",
-      issueDate: "2025-08-15",
-      expiryDate: "2026-05-15",
-      bankName: "HDFC Bank",
-      referenceNumber: "EMD-CTY-2025-009",
-      status: "active",
-      notes: "Auto-release on project closure.",
-      createdById: acct!.id,
+      rfqId: rfq1!.id,
+      vendorId: vDaikin!.id,
+      amount: "1240000",
+      unitPrice: "310000",
+      deliveryDays: 10,
+      notes: "Selected lowest compliant bid with 5-year compressor warranty.",
+      isSelected: true,
     },
     {
-      projectId: projects[0]!.id,
+      rfqId: rfq1!.id,
+      vendorId: vHavells!.id,
+      amount: "1310000",
+      unitPrice: "327500",
+      deliveryDays: 14,
+      notes: "Alternative VRF commercial unit quotation.",
+      isSelected: false,
+    },
+  ]);
+
+  // 15. Purchase Orders (Track 2 linkage with GRN and 3-Way Match)
+  const [po1, po2, po3] = await insertReturning(db, purchaseOrdersTable, [
+      {
+        projectId,
+        vendorId: vDaikin!.id,
+        poNumber: "PO-SEN-2026-001",
+        description: "VRV 10HP Outdoor Condensing Units & Inverters (4 Sets)",
+        totalAmount: "1240000",
+        deliveryDate: "2026-04-10",
+        status: "delivered",
+        inspectionStatus: "passed",
+        grnNumber: "GRN-2026-001",
+        trackingNumber: "TRK-DKN-8812",
+        transporterName: "V-Trans Logistics",
+        createdById: proc!.id,
+      },
+      {
+        projectId,
+        vendorId: vHavells!.id,
+        poNumber: "PO-SEN-2026-002",
+        description: "FRLS Multicore Copper Power Cables & Distribution Boards",
+        totalAmount: "680000",
+        deliveryDate: "2026-05-02",
+        status: "acknowledged",
+        inspectionStatus: "pending",
+        trackingNumber: "TRK-HVL-3312",
+        transporterName: "SafeXpress Pune",
+        createdById: proc!.id,
+      },
+      {
+        projectId,
+        vendorId: vKajaria!.id,
+        poNumber: "PO-SEN-2026-003",
+        description: "Vitrified Matte Finish Floor Tiles 600x600 (8,500 sqft)",
+        totalAmount: "467500",
+        deliveryDate: "2026-04-15",
+        status: "delivered",
+        inspectionStatus: "passed",
+        grnNumber: "GRN-2026-002",
+        trackingNumber: "TRK-KJR-9901",
+        transporterName: "Gati Surface Express",
+        createdById: proc!.id,
+      },
+    ]);
+
+  // 16. Vendor Invoices (AP 3-Way Match: PO + GRN + Invoice)
+  await db.insert(vendorInvoicesTable).values([
+    {
+      projectId,
+      vendorId: vDaikin!.id,
+      purchaseOrderId: po1!.id,
+      invoiceNumber: "DKN-INV-2026-881",
+      amount: "1240000",
+      poAmount: "1240000",
+      grnNumber: "GRN-2026-001",
+      isMatched: true,
+      matchedAt: new Date(),
+      status: "paid",
+      invoiceDate: "2026-04-12",
+      dueDate: "2026-05-12",
+      paymentDate: "2026-04-14",
+    },
+    {
+      projectId,
+      vendorId: vKajaria!.id,
+      purchaseOrderId: po3!.id,
+      invoiceNumber: "KJR-INV-2026-442",
+      amount: "467500",
+      poAmount: "467500",
+      grnNumber: "GRN-2026-002",
+      isMatched: true,
+      matchedAt: new Date(),
+      status: "matched",
+      invoiceDate: "2026-04-16",
+      dueDate: "2026-05-16",
+    },
+    {
+      projectId,
+      vendorId: vHavells!.id,
+      purchaseOrderId: po2!.id,
+      invoiceNumber: "HVL-INV-2026-109",
+      amount: "695000",
+      poAmount: "680000",
+      isMatched: false,
+      status: "discrepancy",
+      discrepancyNotes: "Invoice exceeds PO amount by ₹15,000 extra freight charges not in PO terms.",
+      invoiceDate: "2026-04-20",
+      dueDate: "2026-05-20",
+    },
+  ]);
+
+  // 17. Financial Instruments (Bank Guarantees)
+  await db.insert(financialInstrumentsTable).values([
+    {
+      projectId,
       instrumentType: "bank_guarantee",
       bgSubType: "performance",
       amount: "3100000",
       issueDate: "2026-01-10",
       expiryDate: "2027-01-10",
-      bankName: "ICICI Bank",
-      referenceNumber: "BG-SEN-2026-PG-002",
+      bankName: "HDFC Bank",
+      referenceNumber: "BG-SEN-2026-PG-001",
       status: "active",
-      notes: "5% performance BG, valid through DLP.",
+      notes: "5% Performance Bank Guarantee submitted to Sentinel Realty Pvt Ltd.",
       createdById: acct!.id,
     },
     {
-      projectId: projects[0]!.id,
+      projectId,
       instrumentType: "bank_guarantee",
       bgSubType: "advance_payment",
       amount: "6200000",
-      issueDate: "2026-01-20",
-      expiryDate: "2026-07-20",
-      bankName: "ICICI Bank",
-      referenceNumber: "BG-SEN-2026-AP-003",
+      issueDate: "2026-01-15",
+      expiryDate: "2026-07-15",
+      bankName: "HDFC Bank",
+      referenceNumber: "BG-SEN-2026-AP-002",
       status: "active",
-      notes: "Against 10% mobilization advance.",
-      createdById: acct!.id,
-    },
-    {
-      projectId: projects[3]!.id,
-      instrumentType: "retention_dlp",
-      amount: "1900000",
-      issueDate: "2026-03-15",
-      expiryDate: "2027-03-15",
-      retentionPercent: "5.0",
-      status: "active",
-      notes: "Retention held for 12-month DLP.",
-      createdById: acct!.id,
-    },
-    {
-      projectId: projects[3]!.id,
-      instrumentType: "bank_guarantee",
-      bgSubType: "performance",
-      amount: "1900000",
-      issueDate: "2025-04-01",
-      expiryDate: "2026-04-30",
-      bankName: "Axis Bank",
-      referenceNumber: "BG-NBK-2025-PG-001",
-      status: "expired",
-      notes: "Released after final acceptance.",
+      notes: "10% Mobilization Advance Guarantee valid through structural milestone.",
       createdById: acct!.id,
     },
   ]);
 
+  // 18. Stakeholders, Meetings, Documents
   await db.insert(stakeholdersTable).values([
     {
-      projectId: projects[0]!.id,
-      name: "Sentinel Realty — PMO",
-      email: "pmo@sentinelrealty.in",
-      organization: "Sentinel Realty",
-      role: "Client PMO",
+      projectId,
+      name: "Girish Kulkarni",
+      email: "g.kulkarni@sentinelrealty.in",
+      organization: "Sentinel Realty Pvt Ltd",
+      role: "Client Project Director",
       accessLevel: "write",
     },
     {
-      projectId: projects[0]!.id,
-      name: "Studio Vellichor",
-      email: "design@vellichor.in",
-      organization: "Studio Vellichor",
-      role: "Architect",
+      projectId,
+      name: "Aditi Sen",
+      email: "aditi@studiomorph.in",
+      organization: "Studio Morph Architects",
+      role: "Principal Architect",
       accessLevel: "read",
     },
     {
-      projectId: projects[1]!.id,
-      name: "Citygate Site Engineer",
-      email: "site@citygate.in",
-      organization: "Citygate Developers",
-      role: "Client representative",
+      projectId,
+      name: "Dr. V. N. Murthy",
+      email: "murthy.consulting@vnmurthy.org",
+      organization: "Murthy Structural Consultants",
+      role: "Structural Consultant",
+      accessLevel: "read",
+    },
+    {
+      projectId,
+      name: "Suresh Nair",
+      email: "apex.mep@turnkeypartners.com",
+      organization: "Apex Engineering Solutions",
+      role: "MEP Subcontractor Lead",
       accessLevel: "write",
-    },
-  ]);
-
-  await db.insert(communicationsTable).values([
-    {
-      projectId: projects[0]!.id,
-      communicationType: "email",
-      subject: "Re: Floor 5 finishes — sample approval",
-      content: "Approved samples 2A and 4B. Please proceed with PO.",
-      communicationDate: new Date("2026-04-18T10:30:00Z"),
-      participants: "Mahesh, Rohan, Studio Vellichor",
-      createdById: pm!.id,
-    },
-    {
-      projectId: projects[1]!.id,
-      communicationType: "phone",
-      subject: "Crane availability discussion",
-      content: "Confirmed crane available from April 22 for 10 days.",
-      communicationDate: new Date("2026-04-19T14:00:00Z"),
-      participants: "Rohan, Imran (Sahyadri)",
-      createdById: pm!.id,
     },
   ]);
 
   await db.insert(meetingsTable).values([
     {
-      projectId: projects[0]!.id,
-      title: "Weekly site review — Sentinel",
-      meetingDate: new Date("2026-04-26T05:00:00Z"),
+      projectId,
+      title: "Weekly Site Coordination Meeting - Sentinel Phase 2",
+      meetingDate: new Date("2026-04-28T05:30:00Z"),
       duration: 60,
-      location: "Sentinel site office, Hinjewadi",
-      agenda:
-        "1. Floor 4 ceiling progress\n2. Floor 5 procurement status\n3. Snag review schedule",
-      participants: "Rohan, Priya, Sentinel PMO",
+      location: "Sentinel Site Office, Hinjewadi",
+      agenda: "1. Level 3 false ceiling progress\n2. HVAC VRV piping hydrostatic hold test\n3. Client billing RA-03 verification",
+      participants: "Rohan Mehta, Priya Iyer, Girish Kulkarni, Suresh Nair",
       createdById: pm!.id,
-    },
-    {
-      projectId: projects[1]!.id,
-      title: "Citygate monthly steering",
-      meetingDate: new Date("2026-04-30T11:30:00Z"),
-      duration: 90,
-      location: "Citygate corporate office",
-      agenda: "Monthly progress, RA bill 6 approval, change orders.",
-      participants: "Ananya, Rohan, Citygate leadership",
-      createdById: admin!.id,
     },
   ]);
 
   await db.insert(documentsTable).values([
     {
-      projectId: projects[0]!.id,
-      fileName: "Sentinel_MSA_v3_signed.pdf",
+      projectId,
+      fileName: "Sentinel_Contract_Agreement_Signed.pdf",
       fileType: "application/pdf",
-      fileSize: 2840000,
+      fileSize: 3450000,
       category: "contract",
-      version: 3,
+      version: 1,
       status: "active",
       uploadedById: admin!.id,
     },
     {
-      projectId: projects[0]!.id,
-      fileName: "Floor4_AsBuilt_Apr2026.dwg",
-      fileType: "application/dwg",
-      fileSize: 1520000,
-      category: "drawing",
+      projectId,
+      fileName: "Sentinel_Phase2_Fire_NOC.pdf",
+      fileType: "application/pdf",
+      fileSize: 2180000,
+      category: "compliance",
       version: 1,
       status: "active",
       uploadedById: eng!.id,
     },
     {
-      projectId: projects[1]!.id,
-      fileName: "Citygate_HSE_Audit_Mar2026.pdf",
+      projectId,
+      fileName: "Structural_Stability_Certificate_2026.pdf",
       fileType: "application/pdf",
-      fileSize: 3210000,
+      fileSize: 1840000,
       category: "report",
       version: 1,
       status: "active",
-      uploadedById: pm!.id,
+      uploadedById: eng!.id,
     },
   ]);
 
-  await db.insert(notificationsTable).values([
-    {
-      userId: admin!.id,
-      notificationType: "approval_required",
-      title: "Negotiation round 2 needs approval",
-      message:
-        "Asha Healthcare lead — discount of 8.04% exceeds 5% threshold.",
-      isRead: false,
-    },
-    {
-      userId: admin!.id,
-      notificationType: "instrument_expiring",
-      title: "EMD expiring in 22 days",
-      message: "Citygate Residences EMD (HDFC) expires on 2026-05-15.",
-      isRead: false,
-    },
-    {
-      userId: admin!.id,
-      notificationType: "low_stock",
-      title: "Copper wire 4mm below minimum",
-      message: "Citygate site shows 120m on hand vs 300m minimum.",
-      isRead: false,
-    },
-    {
-      userId: admin!.id,
-      notificationType: "invoice_overdue",
-      title: "Invoice INV-2026-0031 is overdue",
-      message: "Citygate Developers, INR 94,00,000.",
-      isRead: true,
-    },
-    {
-      userId: admin!.id,
-      notificationType: "vendor_invoice_discrepancy",
-      title: "Vendor invoice discrepancy flagged",
-      message: "Polaris Electricals invoice exceeds PO by INR 30,000.",
-      isRead: false,
-    },
-  ]);
-
-  await db.insert(auditLogsTable).values([
-    {
-      userId: admin!.id,
-      activity: "User signed in",
-      resourceType: "session",
-      ipAddress: "10.20.4.18",
-      status: "success",
-    },
-    {
-      userId: pm!.id,
-      activity: "Created lead LD-" + ymd + "-0001",
-      resourceType: "lead",
-      resourceId: leads[0]!.id,
-      ipAddress: "10.20.4.42",
-      status: "success",
-    },
-    {
-      userId: pm!.id,
-      activity: "Submitted BOQ v1 for Lumina Hospitality Group",
-      resourceType: "boq",
-      resourceId: boq1!.id,
-      ipAddress: "10.20.4.42",
-      status: "success",
-    },
-    {
-      userId: proc!.id,
-      activity: "Selected quotation from Ridgeline Interiors",
-      resourceType: "quotation",
-      ipAddress: "10.20.4.55",
-      status: "success",
-    },
-    {
-      userId: acct!.id,
-      activity: "Recorded BG performance INR 31,00,000",
-      resourceType: "financial_instrument",
-      ipAddress: "10.20.4.71",
-      status: "success",
-    },
-    {
-      userId: viewer!.id,
-      activity: "Attempted to delete project (denied)",
-      resourceType: "project",
-      resourceId: projects[0]!.id,
-      ipAddress: "10.20.4.99",
-      status: "denied",
-    },
-  ]);
-
+  // 19. Roles & Company Settings
   await ensureRolesAndCompanySeed();
 
-  logger.info("Seed complete");
+  // 20. Sprint 4: Enterprise Moat Seed (Workers, Equipment, Client Portal)
+  await ensureSprint4Seed();
+
+  // 21. Sprint 5: Commercial Billing & Advanced Client Portal
+  await ensureSprint5Seed();
+
+  // 22. Sprint 6: Enterprise & Turnkey Excellence
+  await ensureSprint6Seed();
+
+  // 23. SaaS Multi-Tenant, Domain Configs, Super Admin & Generic ERP Profiles
+  await ensureSaasPlatformSeed();
+
+  logger.info("Single golden project seed completed successfully!");
+}
+
+export async function ensureSaasPlatformSeed(): Promise<void> {
+  try {
+    // 1. Seed & Sync Domain Configs (all 8 domains)
+    for (const dom of DEFAULT_DOMAIN_DEFINITIONS) {
+      const [existing] = await db
+        .select()
+        .from(domainConfigsTable)
+        .where(eq(domainConfigsTable.domainKey, dom.domainKey))
+        .limit(1);
+      if (!existing) {
+        await db.insert(domainConfigsTable).values({
+          domainKey: dom.domainKey,
+          label: dom.label,
+          description: dom.description,
+          defaultModules: dom.defaultModules,
+          terminology: dom.terminology,
+          presets: dom.presets,
+          defaultRoles: dom.defaultRoles,
+          isSystem: true,
+        });
+      } else if (existing.isSystem) {
+        await db
+          .update(domainConfigsTable)
+          .set({
+            label: dom.label,
+            description: dom.description,
+            defaultModules: dom.defaultModules,
+            terminology: dom.terminology,
+            presets: dom.presets,
+            defaultRoles: dom.defaultRoles,
+          })
+          .where(eq(domainConfigsTable.id, existing.id));
+      }
+    }
+
+    // 2. Seed Default Tenant #1
+    const [existingTenant] = await db
+      .select()
+      .from(tenantsTable)
+      .where(eq(tenantsTable.id, 1))
+      .limit(1);
+    if (!existingTenant) {
+      const constructionDom = DEFAULT_DOMAIN_DEFINITIONS[0]!;
+      await db.insert(tenantsTable).values({
+        id: 1,
+        slug: "kanak-turnkey",
+        name: "Kanak Turnkey Solutions Pvt. Ltd.",
+        domainKey: "construction",
+        productTitle: "Turnkey 360°",
+        tagline: "Operations & ERP Suite",
+        planTier: "enterprise",
+        status: "active",
+        enabledModules: [...constructionDom.defaultModules],
+        terminologyOverrides: constructionDom.terminology,
+        presetsJson: constructionDom.presets,
+        contactEmail: "admin@turnkey360.saas",
+        currency: "INR",
+        currencySymbol: "₹",
+        locale: "en-IN",
+        timezone: "Asia/Kolkata",
+        taxConfigJson: {
+          taxSystem: "GST",
+          taxLabel: "GST",
+          taxIdLabel: "GSTIN",
+          defaultTaxRate: 18,
+          retentionRate: 5,
+          secondaryTaxLabel: "TDS",
+          retentionFormLabel: "CPWD FORM 26",
+          fiscalYearStartMonth: 4,
+          countryCode: "IN",
+        },
+        maxUsers: 250,
+        maxProjects: 100,
+      });
+    } else if (!existingTenant.taxConfigJson) {
+      await db
+        .update(tenantsTable)
+        .set({
+          currency: existingTenant.currency || "INR",
+          currencySymbol: existingTenant.currencySymbol || "₹",
+          locale: existingTenant.locale || "en-IN",
+          timezone: existingTenant.timezone || "Asia/Kolkata",
+          taxConfigJson: {
+            taxSystem: "GST",
+            taxLabel: "GST",
+            taxIdLabel: "GSTIN",
+            defaultTaxRate: 18,
+            retentionRate: 5,
+            secondaryTaxLabel: "TDS",
+            retentionFormLabel: "CPWD FORM 26",
+            fiscalYearStartMonth: 4,
+            countryCode: "IN",
+          },
+        })
+        .where(eq(tenantsTable.id, 1));
+    }
+
+    // 3. Seed Separate Super Admin / Product Admin Account in platform_admins + users fallback
+    const [existingPlatformAdmin] = await db
+      .select()
+      .from(platformAdminsTable)
+      .where(eq(platformAdminsTable.email, "superadmin@turnkey360.saas"))
+      .limit(1);
+    if (!existingPlatformAdmin) {
+      const { hash, salt } = hashPassword("SuperAdmin@123");
+      await db.insert(platformAdminsTable).values({
+        email: "superadmin@turnkey360.saas",
+        name: "Platform Super Admin",
+        passwordHash: hash,
+        passwordSalt: salt,
+        status: "active",
+      });
+    }
+
+    const [existingSuperAdmin] = await db
+      .select()
+      .from(usersTable)
+      .where(eq(usersTable.email, "superadmin@turnkey360.saas"))
+      .limit(1);
+    if (!existingSuperAdmin) {
+      const { hash, salt } = hashPassword("SuperAdmin@123");
+      await db.insert(usersTable).values({
+        email: "superadmin@turnkey360.saas",
+        name: "Platform Super Admin",
+        roles: ["super_admin", "admin"],
+        activeRole: "super_admin",
+        tenantId: 1,
+        isSuperAdmin: true,
+        passwordHash: hash,
+        passwordSalt: salt,
+        designation: "Product & SaaS Administrator",
+        department: "Platform Governance",
+        status: "active",
+      });
+    } else if (!existingSuperAdmin.isSuperAdmin) {
+      await db
+        .update(usersTable)
+        .set({ isSuperAdmin: true })
+        .where(eq(usersTable.id, existingSuperAdmin.id));
+    }
+
+    // 4. Migrate legacy seeded system role shorthand keys -> granular AVAILABLE_PERMISSIONS keys
+    const roleCanonicalExtras: Record<string, string[]> = {
+      project_manager: ["leads:view", "projects:view", "projects:manage", "tasks:manage", "dpr:create", "drawings:manage", "procurement:requests", "procurement:approve_mr", "procurement:po", "stock:view", "finance:ar_view", "finance:ar_manage", "finance:ap_view"],
+      engineer: ["projects:view", "tasks:manage", "dpr:create", "field:muster", "field:snags", "drawings:manage", "stock:view"],
+      supervisor: ["projects:view", "tasks:manage", "field:muster", "field:snags", "procurement:requests", "stock:view", "drawings:manage"],
+      storekeeper: ["projects:view", "stock:view", "stock:transfer", "store:grn", "store:issue", "procurement:requests", "procurement:po", "drawings:manage"],
+      subcontractor: ["projects:view", "tasks:manage", "subcontractor:claims", "drawings:manage"],
+      accountant: ["projects:view", "finance:ar_view", "finance:ar_manage", "finance:ap_view", "finance:ap_manage", "finance:petty_cash", "finance:instruments", "drawings:manage"],
+      procurement_officer: ["projects:view", "procurement:requests", "procurement:approve_mr", "procurement:rfq_quotes", "procurement:po", "stock:view", "drawings:manage"],
+      sales_manager: ["leads:view", "leads:create", "leads:edit", "boq:manage", "leads:convert", "projects:view", "drawings:manage"],
+      qa_engineer: ["projects:view", "tasks:manage", "field:snags", "dpr:create", "drawings:manage"],
+    };
+    const allRoles = await db.select().from(rolesTable);
+    for (const r of allRoles) {
+      const { upgraded, changed } = upgradeLegacyPermissions(r.permissions);
+      if (changed) {
+        const merged = Array.from(new Set([...upgraded, ...(roleCanonicalExtras[r.key] || [])]));
+        await db.update(rolesTable).set({ permissions: merged }).where(eq(rolesTable.id, r.id));
+      }
+    }
+
+    // 5. Seed Default Generic ERP Connector Profiles
+    const existingErp = await db
+      .select()
+      .from(erpIntegrationsTable)
+      .where(eq(erpIntegrationsTable.tenantId, 1));
+    if (existingErp.length === 0) {
+      await db.insert(erpIntegrationsTable).values([
+        {
+          tenantId: 1,
+          profileKey: "generic_json",
+          name: "Standard Generic ERP (JSON)",
+          providerType: "generic",
+          format: "json",
+          ledgerMappingJson: {
+            salesRevenueLedger: "Project & Service Revenue",
+            purchaseExpenseLedger: "Direct Material & Subcontract Cost",
+            cgstOutputLedger: "Output CGST",
+            sgstOutputLedger: "Output SGST",
+            cgstInputLedger: "Input CGST",
+            sgstInputLedger: "Input SGST",
+            debtorGroup: "Accounts Receivable",
+            creditorGroup: "Accounts Payable",
+          },
+          fieldMappingJson: {
+            voucherNumber: "document_no",
+            partyName: "counterparty_name",
+            grossAmount: "net_amount",
+            taxAmount: "tax_total",
+            totalAmount: "gross_total",
+          },
+          isDefault: true,
+          isActive: true,
+        },
+        {
+          tenantId: 1,
+          profileKey: "generic_csv",
+          name: "Universal Accounting CSV",
+          providerType: "generic",
+          format: "csv",
+          ledgerMappingJson: {
+            salesRevenueLedger: "Project Revenue",
+            purchaseExpenseLedger: "Material Purchases",
+            cgstOutputLedger: "Output CGST",
+            sgstOutputLedger: "Output SGST",
+          },
+          fieldMappingJson: {},
+          isDefault: false,
+          isActive: true,
+        },
+        {
+          tenantId: 1,
+          profileKey: "ubl_xml",
+          name: "Universal Business Language (UBL XML)",
+          providerType: "generic",
+          format: "xml",
+          ledgerMappingJson: {
+            salesRevenueLedger: "Sales Revenue",
+            purchaseExpenseLedger: "Cost of Goods & Services",
+          },
+          fieldMappingJson: {},
+          isDefault: false,
+          isActive: true,
+        },
+        {
+          tenantId: 1,
+          profileKey: "tally_xml",
+          name: "Tally Prime XML Adapter",
+          providerType: "tally",
+          format: "tally_xml",
+          ledgerMappingJson: {
+            salesRevenueLedger: "Project Works Revenue",
+            purchaseExpenseLedger: "Site Materials & Purchases",
+            cgstOutputLedger: "Output CGST",
+            sgstOutputLedger: "Output SGST",
+            cgstInputLedger: "Input CGST",
+            sgstInputLedger: "Input SGST",
+          },
+          fieldMappingJson: {},
+          isDefault: false,
+          isActive: true,
+        },
+        {
+          tenantId: 1,
+          profileKey: "zoho_webhook",
+          name: "Zoho Books / Custom ERP Webhook",
+          providerType: "webhook",
+          format: "json",
+          webhookUrl: "",
+          authHeaderName: "Authorization",
+          ledgerMappingJson: {
+            salesRevenueLedger: "Operating Income",
+            purchaseExpenseLedger: "Project Cost of Goods Sold",
+          },
+          fieldMappingJson: {
+            voucherNumber: "invoice_number",
+            partyName: "customer_name",
+            totalAmount: "total",
+          },
+          isDefault: false,
+          isActive: true,
+        },
+      ]);
+    }
+  } catch (err) {
+    logger.error({ err }, "ensureSaasPlatformSeed failed");
+  }
 }

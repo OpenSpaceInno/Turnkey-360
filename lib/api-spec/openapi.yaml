@@ -1590,7 +1590,7 @@ components:
         projectId: { type: ["integer", "null"] }
         projectName: { type: ["string", "null"] }
         stakeholderId: { type: ["integer", "null"] }
-        communicationType: { type: string, enum: [email, phone, meeting, other] }
+        communicationType: { type: string, enum: [email, phone, meeting, note, other] }
         subject: { type: string }
         content: { type: ["string", "null"] }
         communicationDate: { type: string, format: date-time }
@@ -1603,7 +1603,7 @@ components:
       properties:
         projectId: { type: ["integer", "null"] }
         stakeholderId: { type: ["integer", "null"] }
-        communicationType: { type: string, enum: [email, phone, meeting, other] }
+        communicationType: { type: string, enum: [email, phone, meeting, note, other] }
         subject: { type: string }
         content: { type: ["string", "null"] }
         communicationDate: { type: string, format: date-time }

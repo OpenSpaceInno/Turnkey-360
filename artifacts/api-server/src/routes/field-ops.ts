@@ -1,11 +1,12 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, and, gte, sql } from "drizzle-orm";
+import { eq, desc, and, gte, sql, or, isNull } from "drizzle-orm";
 import {
   db,
   communicationsTable,
   projectsTable,
   usersTable,
   materialRequestsTable,
+  materialRequestItemsTable,
   expensesTable,
   raBillsTable,
   materialsTable,
@@ -15,14 +16,67 @@ import {
   punchListItemsTable,
 } from "@workspace/db";
 import { getCurrentUser } from "../lib/session";
+import { requireRole, resolveRequestUser } from "../lib/auth-middleware";
 import { numKeys } from "../lib/transforms";
+import { parseLeadershipAssignments } from "../lib/project-visibility";
+import { isProjectVisibleToUser, ensureProjectAccess, getUserScope } from "./projects";
+import {
+  calculateAttendanceDay,
+  extractAttendanceSessions,
+  formatAttendanceDateKey,
+  normalizeGpsPayload,
+  type AttendanceSession,
+} from "../lib/attendance-helpers";
+import { assertTransition, requireParamId } from "../lib/request-helpers";
+import { emitWorkflowEvent } from "../lib/workflow-events";
+import { insertReturning, updateReturning } from "../lib/db-helpers";
 
 const router: IRouter = Router();
 
-// Helper to extract metadata block
+router.use(
+  ["/dpr", "/field/store-overview", "/field/store-receive", "/field/store-issue", "/field/subcontractor-portal", "/field/supervisor-summary"],
+  async (req, res, next) => {
+    try {
+      const pid = (req.query.projectId as string) || req.body?.projectId;
+      if (pid && !(await ensureProjectAccess(req, res, pid))) return;
+      next();
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+async function resolveProjectForUser(reqProjectId: any, userId?: number, tenantId?: number): Promise<number> {
+  if (reqProjectId) return Number(reqProjectId);
+  if (userId) {
+    const conds: any[] = [
+      or(
+        eq(projectsTable.siteEngineerId, userId),
+        eq(projectsTable.siteSupervisorId, userId),
+        eq(projectsTable.projectManagerId, userId),
+        eq(projectsTable.qaEngineerId, userId),
+        eq(projectsTable.createdById, userId)
+      ),
+    ];
+    if (tenantId) conds.push(eq(projectsTable.tenantId, tenantId));
+    const [assigned] = await db
+      .select({ id: projectsTable.id })
+      .from(projectsTable)
+      .where(and(...conds))
+      .limit(1);
+    if (assigned) return assigned.id;
+  }
+  const firstQuery = tenantId
+    ? db.select({ id: projectsTable.id }).from(projectsTable).where(eq(projectsTable.tenantId, tenantId)).limit(1)
+    : db.select({ id: projectsTable.id }).from(projectsTable).limit(1);
+  const [first] = await firstQuery;
+  return first ? first.id : 1;
+}
+
+// Helper to extract metadata block (case-insensitive tag support for seeded & live logs)
 function extractMeta<T = any>(content: string | null | undefined, tag: string): T | null {
   if (!content) return null;
-  const regex = new RegExp(`\\[${tag}\\]([\\s\\S]*?)\\[\\/${tag}\\]`);
+  const regex = new RegExp(`\\[${tag}\\]([\\s\\S]*?)\\[\\/${tag}\\]`, "i");
   const match = content.match(regex);
   if (!match || !match[1]) return null;
   try {
@@ -42,53 +96,94 @@ function updateMetaBlock(content: string, tag: string, newMeta: any): string {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 1. ATTENDANCE ENDPOINTS
+// 1. ATTENDANCE & IN/OUT DAY CALCULATION ENDPOINTS
 // ─────────────────────────────────────────────────────────────────────────────
 
-// GET /api/attendance/today
-router.get("/attendance/today", async (_req, res): Promise<void> => {
-  try {
-    const me = await getCurrentUser();
-    const todayStr = new Date().toISOString().slice(0, 10);
+function collectProjectMemberIds(project: any): number[] {
+  const ids = new Set<number>();
+  for (const id of [
+    project.projectManagerId,
+    project.siteEngineerId,
+    project.siteSupervisorId,
+    project.qaEngineerId,
+    project.storekeeperId,
+    project.accountantId,
+    project.procurementOfficerId,
+    project.salesManagerId,
+    project.subcontractorId,
+    project.createdById,
+  ]) {
+    if (id != null && Number(id) > 0) ids.add(Number(id));
+  }
+  const extra = parseLeadershipAssignments(project.leadershipAssignments);
+  for (const val of Object.values(extra)) {
+    if (val > 0) ids.add(val);
+  }
+  return Array.from(ids);
+}
 
-    const rows = await db
-      .select({
-        c: communicationsTable,
-        pName: projectsTable.name,
-      })
-      .from(communicationsTable)
-      .leftJoin(projectsTable, eq(projectsTable.id, communicationsTable.projectId))
-      .where(
-        and(
-          eq(communicationsTable.createdById, me.id),
-          eq(communicationsTable.communicationType, "site_attendance")
-        )
+async function findUserAttendanceForDate(userId: number, dateKey: string) {
+  const rows = await db
+    .select({
+      c: communicationsTable,
+      pName: projectsTable.name,
+    })
+    .from(communicationsTable)
+    .leftJoin(projectsTable, eq(projectsTable.id, communicationsTable.projectId))
+    .where(
+      and(
+        eq(communicationsTable.createdById, userId),
+        eq(communicationsTable.communicationType, "site_attendance")
       )
-      .orderBy(desc(communicationsTable.communicationDate))
-      .limit(5);
+    )
+    .orderBy(desc(communicationsTable.communicationDate))
+    .limit(10);
 
-    const todayRecord = rows.find((r) => {
-      const dateStr = new Date(r.c.communicationDate).toISOString().slice(0, 10);
-      return dateStr === todayStr;
-    });
+  return rows.find((r) => {
+    const meta = extractMeta(r.c.content, "ATTENDANCE_META") || {};
+    const recordDateKey =
+      typeof meta.attendanceDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(meta.attendanceDate)
+        ? meta.attendanceDate
+        : formatAttendanceDateKey(r.c.communicationDate);
+    return recordDateKey === dateKey;
+  });
+}
+
+// GET /api/attendance/today
+router.get("/attendance/today", async (req, res): Promise<void> => {
+  try {
+    const me = await resolveRequestUser(req);
+    const dateParam = typeof req.query.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+      ? req.query.date
+      : formatAttendanceDateKey();
+
+    const todayRecord = await findUserAttendanceForDate(me.id, dateParam);
 
     if (!todayRecord) {
-      res.json({ checkedIn: false });
+      res.json({
+        date: dateParam,
+        ...calculateAttendanceDay([]),
+      });
       return;
     }
 
     const meta = extractMeta(todayRecord.c.content, "ATTENDANCE_META") || {};
+    const sessions = extractAttendanceSessions(meta, todayRecord.c.communicationDate);
+    const calc = calculateAttendanceDay(sessions);
+    const activeSession = sessions[sessions.length - 1];
+
     res.json({
-      checkedIn: meta.status === "checked_in",
+      date: dateParam,
       recordId: todayRecord.c.id,
-      checkInTime: meta.checkInTime || todayRecord.c.communicationDate,
-      checkOutTime: meta.checkOutTime || null,
-      hoursWorked: meta.hoursWorked || null,
-      projectId: todayRecord.c.projectId,
-      projectName: todayRecord.pName || meta.projectName || "Field Operations Site",
-      location: meta.location || "Main Site Office",
-      gps: meta.gps || null,
-      notes: meta.notes || null,
+      ...calc,
+      checkInTime: calc.firstCheckInTime,
+      checkOutTime: calc.lastCheckOutTime,
+      projectId: activeSession?.projectId ?? todayRecord.c.projectId,
+      projectName: todayRecord.pName || activeSession?.projectName || meta.projectName || "Field Site",
+      location: activeSession?.location || meta.location || "Main Site",
+      gps: activeSession?.gps || meta.gps || null,
+      notes: activeSession?.notes || meta.notes || null,
+      sessions,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -98,9 +193,14 @@ router.get("/attendance/today", async (_req, res): Promise<void> => {
 // POST /api/attendance/check-in
 router.post("/attendance/check-in", async (req, res): Promise<void> => {
   try {
-    const me = await getCurrentUser();
+    const me = await resolveRequestUser(req);
     const b = req.body ?? {};
     const projectId = b.projectId ? parseInt(b.projectId, 10) : null;
+    if (projectId && !(await ensureProjectAccess(req, res, projectId))) return;
+
+    const todayKey = formatAttendanceDateKey();
+    const now = new Date();
+    const nowIso = now.toISOString();
 
     let projectName = "Field Site";
     let projectLocation = "Main Site";
@@ -112,39 +212,139 @@ router.post("/attendance/check-in", async (req, res): Promise<void> => {
       }
     }
 
-    const checkInTime = new Date().toISOString();
-    const meta = {
-      status: "checked_in",
-      checkInTime,
+    const gps = normalizeGpsPayload(b);
+    const location = b.locationName || projectLocation;
+    const notes = b.notes || null;
+
+    const existing = await findUserAttendanceForDate(me.id, todayKey);
+    if (existing) {
+      const currentMeta = extractMeta(existing.c.content, "ATTENDANCE_META") || {};
+      const sessions = extractAttendanceSessions(currentMeta, existing.c.communicationDate);
+      const existingCalc = calculateAttendanceDay(sessions, now);
+
+      if (existingCalc.checkedIn) {
+        res.json({
+          success: true,
+          recordId: existing.c.id,
+          ...existingCalc,
+          checkInTime: existingCalc.firstCheckInTime,
+          checkOutTime: existingCalc.lastCheckOutTime,
+          projectId: existing.c.projectId ?? projectId,
+          projectName: existing.pName || currentMeta.projectName || projectName,
+          location: currentMeta.location || location,
+          gps: currentMeta.gps || gps,
+        });
+        return;
+      }
+
+      const newSession: AttendanceSession = {
+        checkInTime: nowIso,
+        checkOutTime: null,
+        projectId,
+        projectName,
+        location,
+        gps,
+        notes,
+      };
+      const updatedSessions = [...sessions, newSession];
+      const calc = calculateAttendanceDay(updatedSessions, now);
+
+      const updatedMeta = {
+        ...currentMeta,
+        attendanceDate: todayKey,
+        status: "checked_in",
+        checkInTime: calc.firstCheckInTime,
+        checkOutTime: null,
+        projectId: projectId ?? currentMeta.projectId ?? null,
+        projectName,
+        location,
+        gps: gps || currentMeta.gps || null,
+        sessions: updatedSessions,
+        totalMinutes: calc.totalMinutes,
+        hoursWorked: calc.hoursWorked,
+        dayValue: calc.dayValue,
+        dayLabel: calc.dayLabel,
+        dayStatus: calc.status,
+      };
+
+      const updatedContent =
+        updateMetaBlock(existing.c.content || "", "ATTENDANCE_META", updatedMeta) +
+        `\n\n**Resumed shift:** ${now.toLocaleTimeString("en-IN")} @ ${projectName}.`;
+
+      await db
+        .update(communicationsTable)
+        .set({
+          projectId: projectId ?? existing.c.projectId,
+          content: updatedContent,
+          subject: `Attendance Active: ${me.name} @ ${projectName}`,
+        })
+        .where(eq(communicationsTable.id, existing.c.id));
+
+      res.status(200).json({
+        success: true,
+        recordId: existing.c.id,
+        ...calc,
+        checkInTime: calc.firstCheckInTime,
+        checkOutTime: calc.lastCheckOutTime,
+        projectId: projectId ?? existing.c.projectId,
+        projectName,
+        location,
+        gps,
+      });
+      return;
+    }
+
+    const firstSession: AttendanceSession = {
+      checkInTime: nowIso,
+      checkOutTime: null,
       projectId,
       projectName,
-      location: b.locationName || projectLocation,
-      gps: b.gpsCoordinates || null,
-      notes: b.notes || null,
+      location,
+      gps,
+      notes,
+    };
+    const calc = calculateAttendanceDay([firstSession], now);
+    const meta = {
+      attendanceDate: todayKey,
+      status: "checked_in",
+      checkInTime: nowIso,
+      checkOutTime: null,
+      projectId,
+      projectName,
+      location,
+      gps,
+      notes,
+      sessions: [firstSession],
+      totalMinutes: calc.totalMinutes,
+      hoursWorked: calc.hoursWorked,
+      dayValue: calc.dayValue,
+      dayLabel: calc.dayLabel,
+      dayStatus: calc.status,
     };
 
-    const content = `[ATTENDANCE_META]${JSON.stringify(meta)}[/ATTENDANCE_META]\n\n**Site Attendance Log:**\nEngineer ${me.name} checked in at ${new Date(checkInTime).toLocaleTimeString("en-IN")} on ${projectName}.`;
+    const content = `[ATTENDANCE_META]${JSON.stringify(meta)}[/ATTENDANCE_META]\n\n**Site Attendance Log:**\n${me.name} checked in at ${now.toLocaleTimeString("en-IN")} on ${projectName}.`;
 
-    const [record] = await db
-      .insert(communicationsTable)
-      .values({
-        projectId,
-        communicationType: "site_attendance",
-        subject: `Attendance Check-In: ${me.name} @ ${projectName}`,
-        content,
-        communicationDate: new Date(),
-        participants: me.name,
-        createdById: me.id,
-      })
-      .returning();
+    const [record] = await insertReturning(db, communicationsTable, {
+      tenantId: Number(me.tenantId) || 1,
+      projectId,
+      communicationType: "site_attendance",
+      subject: `Attendance Check-In: ${me.name} @ ${projectName}`,
+      content,
+      communicationDate: now,
+      participants: me.name,
+      createdById: me.id,
+    });
 
     res.status(201).json({
       success: true,
-      checkedIn: true,
       recordId: record!.id,
-      checkInTime,
+      ...calc,
+      checkInTime: calc.firstCheckInTime,
+      checkOutTime: calc.lastCheckOutTime,
+      projectId,
       projectName,
-      location: meta.location,
+      location,
+      gps,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -154,33 +354,25 @@ router.post("/attendance/check-in", async (req, res): Promise<void> => {
 // POST /api/attendance/check-out
 router.post("/attendance/check-out", async (req, res): Promise<void> => {
   try {
-    const me = await getCurrentUser();
+    const me = await resolveRequestUser(req);
     const b = req.body ?? {};
     const recordId = b.recordId ? parseInt(b.recordId, 10) : null;
+    const todayKey = formatAttendanceDateKey();
 
-    let targetRecord;
+    let targetRecord: any = null;
     if (recordId) {
       const [rec] = await db
         .select()
         .from(communicationsTable)
         .where(eq(communicationsTable.id, recordId));
+      if (rec && rec.createdById !== me.id && me.activeRole !== "admin" && me.activeRole !== "project_manager") {
+        res.status(403).json({ error: "Access denied. You can only check out your own attendance record." });
+        return;
+      }
       targetRecord = rec;
     } else {
-      // Find latest check in today
-      const todayStr = new Date().toISOString().slice(0, 10);
-      const rows = await db
-        .select()
-        .from(communicationsTable)
-        .where(
-          and(
-            eq(communicationsTable.createdById, me.id),
-            eq(communicationsTable.communicationType, "site_attendance")
-          )
-        )
-        .orderBy(desc(communicationsTable.communicationDate))
-        .limit(3);
-
-      targetRecord = rows.find((r) => new Date(r.communicationDate).toISOString().slice(0, 10) === todayStr);
+      const found = await findUserAttendanceForDate(me.id, todayKey);
+      targetRecord = found?.c || null;
     }
 
     if (!targetRecord) {
@@ -188,113 +380,130 @@ router.post("/attendance/check-out", async (req, res): Promise<void> => {
       return;
     }
 
+    const now = new Date();
+    const nowIso = now.toISOString();
     const currentMeta = extractMeta(targetRecord.content, "ATTENDANCE_META") || {};
-    const checkInDate = currentMeta.checkInTime ? new Date(currentMeta.checkInTime) : new Date(targetRecord.communicationDate);
-    const checkOutTime = new Date().toISOString();
-    const diffMs = new Date(checkOutTime).getTime() - checkInDate.getTime();
-    const hoursWorked = Math.max(0.1, Number((diffMs / (1000 * 60 * 60)).toFixed(2)));
+    const sessions = extractAttendanceSessions(currentMeta, targetRecord.communicationDate);
+    const openIdx = sessions.findIndex((s) => !s.checkOutTime);
+    if (openIdx === -1) {
+      const alreadyCalc = calculateAttendanceDay(sessions, now);
+      res.json({
+        success: true,
+        recordId: targetRecord.id,
+        ...alreadyCalc,
+        checkInTime: alreadyCalc.firstCheckInTime,
+        checkOutTime: alreadyCalc.lastCheckOutTime,
+      });
+      return;
+    }
 
-    const updatedMeta = {
-      ...currentMeta,
-      status: "checked_out",
-      checkOutTime,
-      hoursWorked,
+    sessions[openIdx] = {
+      ...sessions[openIdx],
+      checkOutTime: nowIso,
       checkoutNotes: b.notes || null,
     };
 
-    const updatedContent = updateMetaBlock(
-      targetRecord.content || "",
-      "ATTENDANCE_META",
-      updatedMeta
-    ) + `\n\n**Checked out:** ${new Date(checkOutTime).toLocaleTimeString("en-IN")} (${hoursWorked} hrs recorded).`;
+    const calc = calculateAttendanceDay(sessions, now);
+    const updatedMeta = {
+      ...currentMeta,
+      attendanceDate: currentMeta.attendanceDate || todayKey,
+      status: "checked_out",
+      checkInTime: calc.firstCheckInTime,
+      checkOutTime: calc.lastCheckOutTime,
+      hoursWorked: calc.hoursWorked,
+      totalMinutes: calc.totalMinutes,
+      dayValue: calc.dayValue,
+      dayLabel: calc.dayLabel,
+      dayStatus: calc.status,
+      overtimeHours: calc.overtimeHours,
+      checkoutNotes: b.notes || null,
+      sessions,
+    };
+
+    const updatedContent =
+      updateMetaBlock(targetRecord.content || "", "ATTENDANCE_META", updatedMeta) +
+      `\n\n**Checked out:** ${now.toLocaleTimeString("en-IN")} (${calc.hoursWorked} hrs · ${calc.dayLabel}).`;
 
     await db
       .update(communicationsTable)
       .set({
         content: updatedContent,
-        subject: `Attendance Completed: ${me.name} (${hoursWorked} hrs)`,
+        subject: `Attendance Completed: ${me.name} (${calc.hoursWorked} hrs · ${calc.dayLabel})`,
       })
       .where(eq(communicationsTable.id, targetRecord.id));
 
     res.json({
       success: true,
-      checkedIn: false,
-      checkOutTime,
-      hoursWorked,
+      recordId: targetRecord.id,
+      ...calc,
+      checkInTime: calc.firstCheckInTime,
+      checkOutTime: calc.lastCheckOutTime,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// POST /api/attendance/quick-toggle (1-Tap Zero-Form Clock-In/Clock-Out)
+// POST /api/attendance/quick-toggle (1-Tap Clock-In/Clock-Out)
 router.post("/attendance/quick-toggle", async (req, res): Promise<void> => {
   try {
-    const me = await getCurrentUser();
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const me = await resolveRequestUser(req);
+    const todayKey = formatAttendanceDateKey();
     const b = req.body ?? {};
     const projectId = b.projectId ? parseInt(b.projectId, 10) : null;
+    if (projectId && !(await ensureProjectAccess(req, res, projectId))) return;
 
-    // Check today's active attendance
-    const rows = await db
-      .select({ c: communicationsTable })
-      .from(communicationsTable)
-      .where(
-        and(
-          eq(communicationsTable.createdById, me.id),
-          eq(communicationsTable.communicationType, "site_attendance")
-        )
-      )
-      .orderBy(desc(communicationsTable.communicationDate))
-      .limit(5);
+    const todayRecord = await findUserAttendanceForDate(me.id, todayKey);
+    const now = new Date();
+    const nowIso = now.toISOString();
 
-    const todayRecord = rows.find((r) => {
-      const dateStr = new Date(r.c.communicationDate).toISOString().slice(0, 10);
-      return dateStr === todayStr;
-    });
+    if (todayRecord) {
+      const currentMeta = extractMeta(todayRecord.c.content, "ATTENDANCE_META") || {};
+      const sessions = extractAttendanceSessions(currentMeta, todayRecord.c.communicationDate);
+      const openIdx = sessions.findIndex((s) => !s.checkOutTime);
 
-    const currentMeta = todayRecord ? extractMeta(todayRecord.c.content, "ATTENDANCE_META") || {} : {};
+      if (openIdx !== -1) {
+        sessions[openIdx] = { ...sessions[openIdx], checkOutTime: nowIso };
+        const calc = calculateAttendanceDay(sessions, now);
+        const updatedMeta = {
+          ...currentMeta,
+          attendanceDate: currentMeta.attendanceDate || todayKey,
+          status: "checked_out",
+          checkInTime: calc.firstCheckInTime,
+          checkOutTime: calc.lastCheckOutTime,
+          hoursWorked: calc.hoursWorked,
+          totalMinutes: calc.totalMinutes,
+          dayValue: calc.dayValue,
+          dayLabel: calc.dayLabel,
+          dayStatus: calc.status,
+          overtimeHours: calc.overtimeHours,
+          sessions,
+        };
+        const updatedContent =
+          updateMetaBlock(todayRecord.c.content || "", "ATTENDANCE_META", updatedMeta) +
+          `\n\n**Checked out:** ${now.toLocaleTimeString("en-IN")} (${calc.hoursWorked} hrs · ${calc.dayLabel}).`;
 
-    if (todayRecord && currentMeta.status === "checked_in") {
-      // Clock Out
-      const checkOutTime = new Date().toISOString();
-      const inTime = new Date(currentMeta.checkInTime || todayRecord.c.communicationDate).getTime();
-      const diffMs = Math.max(0, new Date(checkOutTime).getTime() - inTime);
-      const hoursWorked = Math.max(0.1, Number((diffMs / (1000 * 60 * 60)).toFixed(2)));
+        await db
+          .update(communicationsTable)
+          .set({
+            content: updatedContent,
+            subject: `Attendance Completed: ${me.name} (${calc.hoursWorked} hrs · ${calc.dayLabel})`,
+          })
+          .where(eq(communicationsTable.id, todayRecord.c.id));
 
-      const updatedMeta = {
-        ...currentMeta,
-        status: "checked_out",
-        checkOutTime,
-        hoursWorked,
-      };
-
-      const updatedContent = updateMetaBlock(
-        todayRecord.c.content || "",
-        "ATTENDANCE_META",
-        updatedMeta
-      ) + `\n\n**Checked out:** ${new Date(checkOutTime).toLocaleTimeString("en-IN")} (${hoursWorked} hrs recorded).`;
-
-      await db
-        .update(communicationsTable)
-        .set({
-          content: updatedContent,
-          subject: `Attendance Completed: ${me.name} (${hoursWorked} hrs)`,
-        })
-        .where(eq(communicationsTable.id, todayRecord.c.id));
-
-      res.json({
-        success: true,
-        checkedIn: false,
-        checkOutTime,
-        hoursWorked,
-        message: `Shift ended. ${hoursWorked} hours recorded.`,
-      });
-      return;
+        res.json({
+          success: true,
+          recordId: todayRecord.c.id,
+          ...calc,
+          checkInTime: calc.firstCheckInTime,
+          checkOutTime: calc.lastCheckOutTime,
+          message: `Shift ended (${calc.hoursWorked} hrs · ${calc.dayLabel}).`,
+        });
+        return;
+      }
     }
 
-    // Clock In
-    let projectName = "Field Operations Site";
+    let projectName = "Field Site";
     let projectLocation = "Main Site";
     if (projectId) {
       const [proj] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
@@ -304,105 +513,344 @@ router.post("/attendance/quick-toggle", async (req, res): Promise<void> => {
       }
     }
 
-    const checkInTime = new Date().toISOString();
-    const meta = {
-      status: "checked_in",
-      checkInTime,
+    const gps = normalizeGpsPayload(b);
+    const location = b.locationName || projectLocation;
+
+    if (todayRecord) {
+      const currentMeta = extractMeta(todayRecord.c.content, "ATTENDANCE_META") || {};
+      const sessions = extractAttendanceSessions(currentMeta, todayRecord.c.communicationDate);
+      const updatedSessions: AttendanceSession[] = [
+        ...sessions,
+        {
+          checkInTime: nowIso,
+          checkOutTime: null,
+          projectId,
+          projectName,
+          location,
+          gps,
+          notes: b.notes || "Resumed shift",
+        },
+      ];
+      const calc = calculateAttendanceDay(updatedSessions, now);
+      const updatedMeta = {
+        ...currentMeta,
+        attendanceDate: todayKey,
+        status: "checked_in",
+        checkInTime: calc.firstCheckInTime,
+        checkOutTime: null,
+        projectId: projectId ?? currentMeta.projectId ?? null,
+        projectName,
+        location,
+        gps: gps || currentMeta.gps || null,
+        sessions: updatedSessions,
+        totalMinutes: calc.totalMinutes,
+        hoursWorked: calc.hoursWorked,
+        dayValue: calc.dayValue,
+        dayLabel: calc.dayLabel,
+        dayStatus: calc.status,
+      };
+      const updatedContent =
+        updateMetaBlock(todayRecord.c.content || "", "ATTENDANCE_META", updatedMeta) +
+        `\n\n**Resumed shift:** ${now.toLocaleTimeString("en-IN")} @ ${projectName}.`;
+
+      await db
+        .update(communicationsTable)
+        .set({
+          projectId: projectId ?? todayRecord.c.projectId,
+          content: updatedContent,
+          subject: `Attendance Active: ${me.name} @ ${projectName}`,
+        })
+        .where(eq(communicationsTable.id, todayRecord.c.id));
+
+      res.json({
+        success: true,
+        recordId: todayRecord.c.id,
+        ...calc,
+        checkInTime: calc.firstCheckInTime,
+        checkOutTime: calc.lastCheckOutTime,
+        projectId: projectId ?? todayRecord.c.projectId,
+        projectName,
+        location,
+        gps,
+        message: `Clocked in at ${projectName}.`,
+      });
+      return;
+    }
+
+    const firstSession: AttendanceSession = {
+      checkInTime: nowIso,
+      checkOutTime: null,
       projectId,
       projectName,
-      location: b.locationName || projectLocation,
-      gps: b.gpsCoordinates || null,
+      location,
+      gps,
       notes: b.notes || "1-Tap Quick Site Check-In",
     };
+    const calc = calculateAttendanceDay([firstSession], now);
+    const meta = {
+      attendanceDate: todayKey,
+      status: "checked_in",
+      checkInTime: nowIso,
+      checkOutTime: null,
+      projectId,
+      projectName,
+      location,
+      gps,
+      notes: b.notes || "1-Tap Quick Site Check-In",
+      sessions: [firstSession],
+      totalMinutes: calc.totalMinutes,
+      hoursWorked: calc.hoursWorked,
+      dayValue: calc.dayValue,
+      dayLabel: calc.dayLabel,
+      dayStatus: calc.status,
+    };
 
-    const content = `[ATTENDANCE_META]${JSON.stringify(meta)}[/ATTENDANCE_META]\n\n**Site Attendance Log:**\nEngineer ${me.name} clocked in at ${new Date(checkInTime).toLocaleTimeString("en-IN")} on ${projectName}.`;
+    const content = `[ATTENDANCE_META]${JSON.stringify(meta)}[/ATTENDANCE_META]\n\n**Site Attendance Log:**\n${me.name} clocked in at ${now.toLocaleTimeString("en-IN")} on ${projectName}.`;
 
-    const [record] = await db
-      .insert(communicationsTable)
-      .values({
-        projectId,
-        communicationType: "site_attendance",
-        subject: `Attendance Check-In: ${me.name} @ ${projectName}`,
-        content,
-        communicationDate: new Date(),
-        participants: me.name,
-        createdById: me.id,
-      })
-      .returning();
+    const [record] = await insertReturning(db, communicationsTable, {
+      tenantId: Number(me.tenantId) || 1,
+      projectId,
+      communicationType: "site_attendance",
+      subject: `Attendance Check-In: ${me.name} @ ${projectName}`,
+      content,
+      communicationDate: now,
+      participants: me.name,
+      createdById: me.id,
+    });
 
     res.status(201).json({
       success: true,
-      checkedIn: true,
       recordId: record!.id,
-      checkInTime,
+      ...calc,
+      checkInTime: calc.firstCheckInTime,
+      checkOutTime: calc.lastCheckOutTime,
+      projectId,
       projectName,
-      location: meta.location,
-      message: `Clocked in successfully at ${projectName}.`,
+      location,
+      gps,
+      message: `Clocked in at ${projectName}.`,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// GET /api/attendance/team
-router.get("/attendance/team", async (_req, res): Promise<void> => {
+// GET /api/attendance/team?projectId=...&date=YYYY-MM-DD
+router.get("/attendance/team", async (req, res): Promise<void> => {
   try {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+    const role = me?.activeRole || "viewer";
+    const isAdmin = role === "admin";
 
-    const allUsers = await db.select().from(usersTable);
-    const engineers = allUsers.filter((u) => {
-      const roles = Array.isArray(u.roles) ? u.roles : [];
-      return roles.includes("engineer") || roles.includes("project_manager") || u.activeRole === "engineer";
+    const filterProjectId = req.query.projectId ? parseInt(String(req.query.projectId), 10) : null;
+    if (filterProjectId && !(await ensureProjectAccess(req, res, filterProjectId))) return;
+
+    const targetDateKey =
+      typeof req.query.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+        ? req.query.date
+        : formatAttendanceDateKey(new Date(), me?.timezone);
+    const tenantId = Number(me?.tenantId) || 1;
+
+    const allProjects = await db.select().from(projectsTable).where(eq(projectsTable.tenantId, tenantId));
+    const visibleProjects = allProjects.filter((p) => {
+      if (filterProjectId && p.id !== filterProjectId) return false;
+      return isAdmin || isProjectVisibleToUser(p, me);
     });
 
-    const todayAttRecords = await db
+    if (visibleProjects.length === 0) {
+      res.json([]);
+      return;
+    }
+
+    const visibleProjectIds = new Set(visibleProjects.map((p) => p.id));
+    const memberPrimaryProjectMap = new Map<number, { projectId: number; projectName: string }>();
+
+    for (const p of visibleProjects) {
+      for (const uid of collectProjectMemberIds(p)) {
+        if (!memberPrimaryProjectMap.has(uid)) {
+          memberPrimaryProjectMap.set(uid, { projectId: p.id, projectName: p.name });
+        }
+      }
+    }
+
+    const allUsers = await db.select().from(usersTable).where(eq(usersTable.tenantId, tenantId));
+    const excludedRoles = new Set(["viewer"]);
+    const teamMembers = allUsers.filter((u) => {
+      if (u.status === "inactive" || u.status === "suspended") return false;
+      if (filterProjectId) {
+        return memberPrimaryProjectMap.has(u.id);
+      }
+      if (!isAdmin && !memberPrimaryProjectMap.has(u.id)) {
+        return false;
+      }
+      const uRoles = Array.isArray(u.roles) ? u.roles : [];
+      const primaryRole = u.activeRole || uRoles[0] || "viewer";
+      if (excludedRoles.has(primaryRole) && !memberPrimaryProjectMap.has(u.id)) return false;
+      return true;
+    });
+
+    const attRecordsRaw = await db
       .select({
         c: communicationsTable,
         pName: projectsTable.name,
       })
       .from(communicationsTable)
       .leftJoin(projectsTable, eq(projectsTable.id, communicationsTable.projectId))
-      .where(eq(communicationsTable.communicationType, "site_attendance"))
+      .where(and(eq(communicationsTable.tenantId, tenantId), eq(communicationsTable.communicationType, "site_attendance")))
       .orderBy(desc(communicationsTable.communicationDate));
 
-    const todayDprs = await db
+    const scopedAttRecords = attRecordsRaw.filter((a) => {
+      const meta = extractMeta(a.c.content, "ATTENDANCE_META") || {};
+      const recDateKey =
+        typeof meta.attendanceDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(meta.attendanceDate)
+          ? meta.attendanceDate
+          : formatAttendanceDateKey(a.c.communicationDate);
+      if (recDateKey !== targetDateKey) return false;
+      if (filterProjectId) {
+        return a.c.projectId === filterProjectId || Number(meta.projectId) === filterProjectId;
+      }
+      if (!isAdmin) {
+        return a.c.projectId == null || visibleProjectIds.has(Number(a.c.projectId));
+      }
+      return true;
+    });
+
+    const dprsRaw = await db
       .select()
       .from(communicationsTable)
       .where(eq(communicationsTable.communicationType, "dpr"))
       .orderBy(desc(communicationsTable.communicationDate));
 
-    const result = engineers.map((eng) => {
-      const userAtt = todayAttRecords.find(
-        (a) =>
-          a.c.createdById === eng.id &&
-          new Date(a.c.communicationDate).toISOString().slice(0, 10) === todayStr
-      );
-
-      const meta = userAtt ? extractMeta(userAtt.c.content, "ATTENDANCE_META") || {} : {};
-      const userDpr = todayDprs.find(
-        (d) =>
-          d.createdById === eng.id &&
-          new Date(d.communicationDate).toISOString().slice(0, 10) === todayStr
-      );
-
-      return {
-        userId: eng.id,
-        name: eng.name,
-        email: eng.email,
-        avatarUrl: eng.avatarUrl,
-        activeRole: eng.activeRole,
-        checkedIn: meta.status === "checked_in",
-        checkInTime: meta.checkInTime || null,
-        checkOutTime: meta.checkOutTime || null,
-        hoursWorked: meta.hoursWorked || null,
-        projectName: userAtt?.pName || meta.projectName || "Unassigned",
-        location: meta.location || "Field Operations",
-        dprLoggedToday: Boolean(userDpr),
-        dprStatus: userDpr ? (extractMeta(userDpr.content, "DPR_META")?.status || "submitted") : "not_started",
-      };
+    const scopedDprs = dprsRaw.filter((d) => {
+      const dKey = formatAttendanceDateKey(d.communicationDate);
+      if (dKey !== targetDateKey) return false;
+      if (filterProjectId) return d.projectId === filterProjectId;
+      return isAdmin || (d.projectId != null && visibleProjectIds.has(Number(d.projectId)));
     });
 
+    const now = new Date();
+    const statusSortRank: Record<string, number> = {
+      on_duty: 0,
+      full_day: 1,
+      half_day: 2,
+      short_shift: 3,
+      absent: 4,
+    };
+
+    const result = teamMembers
+      .map((member) => {
+        const userAtt = scopedAttRecords.find((a) => a.c.createdById === member.id);
+        const meta = userAtt ? extractMeta(userAtt.c.content, "ATTENDANCE_META") || {} : {};
+        const sessions = userAtt ? extractAttendanceSessions(meta, userAtt.c.communicationDate) : [];
+        const calc = calculateAttendanceDay(sessions, now);
+
+        const userDpr = scopedDprs.find((d) => d.createdById === member.id);
+        const assignedProj = memberPrimaryProjectMap.get(member.id);
+
+        return {
+          userId: member.id,
+          name: member.name,
+          email: member.email,
+          avatarUrl: member.avatarUrl,
+          activeRole: member.activeRole,
+          designation: member.designation,
+          date: targetDateKey,
+          ...calc,
+          checkInTime: calc.firstCheckInTime,
+          checkOutTime: calc.lastCheckOutTime,
+          projectId: userAtt?.c.projectId ?? assignedProj?.projectId ?? null,
+          projectName: userAtt?.pName || meta.projectName || assignedProj?.projectName || "Assigned Team",
+          location: meta.location || "Site",
+          gps: meta.gps || null,
+          dprLoggedToday: Boolean(userDpr),
+          dprStatus: userDpr ? (extractMeta(userDpr.content, "DPR_META")?.status || "submitted") : "not_started",
+        };
+      })
+      .sort((a, b) => {
+        const rankDiff = (statusSortRank[a.status] ?? 9) - (statusSortRank[b.status] ?? 9);
+        if (rankDiff !== 0) return rankDiff;
+        return a.name.localeCompare(b.name);
+      });
+
     res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/attendance/history?days=30
+router.get("/attendance/history", async (req, res): Promise<void> => {
+  try {
+    const me = await resolveRequestUser(req);
+    const days = Math.min(90, Math.max(1, parseInt(String(req.query.days || "30"), 10) || 30));
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - days);
+
+    const rows = await db
+      .select({
+        c: communicationsTable,
+        pName: projectsTable.name,
+      })
+      .from(communicationsTable)
+      .leftJoin(projectsTable, eq(projectsTable.id, communicationsTable.projectId))
+      .where(
+        and(
+          eq(communicationsTable.createdById, me.id),
+          eq(communicationsTable.communicationType, "site_attendance"),
+          gte(communicationsTable.communicationDate, cutoff)
+        )
+      )
+      .orderBy(desc(communicationsTable.communicationDate));
+
+    const now = new Date();
+    const byDate = new Map<string, any>();
+
+    for (const r of rows) {
+      const meta = extractMeta(r.c.content, "ATTENDANCE_META") || {};
+      const dateKey =
+        typeof meta.attendanceDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(meta.attendanceDate)
+          ? meta.attendanceDate
+          : formatAttendanceDateKey(r.c.communicationDate);
+
+      if (byDate.has(dateKey)) continue;
+      const sessions = extractAttendanceSessions(meta, r.c.communicationDate);
+      const calc = calculateAttendanceDay(sessions, now);
+
+      byDate.set(dateKey, {
+        recordId: r.c.id,
+        date: dateKey,
+        projectId: r.c.projectId ?? meta.projectId ?? null,
+        projectName: r.pName || meta.projectName || "Field Site",
+        location: meta.location || "Site",
+        ...calc,
+        checkInTime: calc.firstCheckInTime,
+        checkOutTime: calc.lastCheckOutTime,
+      });
+    }
+
+    const records = Array.from(byDate.values()).sort((a, b) => b.date.localeCompare(a.date));
+    const fullDays = records.filter((r) => r.status === "full_day").length;
+    const halfDays = records.filter((r) => r.status === "half_day").length;
+    const shortShifts = records.filter((r) => r.status === "short_shift").length;
+    const equivalentDays = Number(
+      records.reduce((sum, r) => sum + Number(r.dayValue || 0), 0).toFixed(2)
+    );
+    const totalHours = Number(
+      records.reduce((sum, r) => sum + Number(r.hoursWorked || 0), 0).toFixed(2)
+    );
+
+    res.json({
+      days,
+      summary: {
+        totalDays: records.length,
+        fullDays,
+        halfDays,
+        shortShifts,
+        equivalentDays,
+        totalHours,
+      },
+      records,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -412,7 +860,16 @@ router.get("/attendance/team", async (_req, res): Promise<void> => {
 // 2. DAILY PROGRESS REPORT (DPR) LIFECYCLE
 // ─────────────────────────────────────────────────────────────────────────────
 
-// GET /api/dpr/today?projectId=...
+// Helper to get YYYY-MM-DD key from a DPR row safely
+function getDprDateKey(row: { content?: string | null; communicationDate: Date | string }): string {
+  const meta = extractMeta(row.content, "DPR_META");
+  if (meta?.date && typeof meta.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(meta.date)) {
+    return meta.date;
+  }
+  return new Date(row.communicationDate).toISOString().slice(0, 10);
+}
+
+// GET /api/dpr/today?projectId=...&date=YYYY-MM-DD
 router.get("/dpr/today", async (req, res): Promise<void> => {
   try {
     const projectId = req.query.projectId ? parseInt(req.query.projectId as string, 10) : null;
@@ -421,7 +878,11 @@ router.get("/dpr/today", async (req, res): Promise<void> => {
       return;
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const rawDate = typeof req.query.date === "string" ? req.query.date.trim() : "";
+    const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? rawDate
+      : new Date().toISOString().slice(0, 10);
+
     const dprs = await db
       .select({
         c: communicationsTable,
@@ -435,27 +896,62 @@ router.get("/dpr/today", async (req, res): Promise<void> => {
           eq(communicationsTable.communicationType, "dpr")
         )
       )
-      .orderBy(desc(communicationsTable.communicationDate));
+      .orderBy(desc(communicationsTable.communicationDate), desc(communicationsTable.id));
 
-    const todayDpr = dprs.find(
-      (d) => new Date(d.c.communicationDate).toISOString().slice(0, 10) === todayStr
-    );
+    const sameDay = dprs
+      .filter((d) => getDprDateKey(d.c) === targetDate)
+      .map((row) => {
+        const meta = extractMeta(row.c.content, "DPR_META") || {};
+        const status = String(meta.status || "submitted").toLowerCase();
+        return { row, meta, status };
+      });
 
-    if (!todayDpr) {
-      res.json({ exists: false, status: "not_started" });
+    if (sameDay.length === 0) {
+      res.json({
+        exists: false,
+        status: "not_started",
+        date: targetDate,
+        approvedCount: 0,
+        totalTodayCount: 0,
+        todayReports: [],
+      });
       return;
     }
 
-    const meta = extractMeta(todayDpr.c.content, "DPR_META") || {};
+    // Prefer an active editable DPR (revision_requested > draft > submitted), else latest approved
+    const activeEditable =
+      sameDay.find((x) => x.status === "revision_requested") ||
+      sameDay.find((x) => x.status === "draft") ||
+      sameDay.find((x) => x.status === "submitted");
+    const primary = activeEditable || sameDay[0];
+    const approvedRows = sameDay.filter((x) => x.status === "approved");
+    const latestApproved = approvedRows[0] || null;
+
     res.json({
       exists: true,
-      recordId: todayDpr.c.id,
-      date: todayDpr.c.communicationDate,
-      subject: todayDpr.c.subject,
-      status: meta.status || "submitted",
-      meta,
-      projectName: todayDpr.pName,
-      rawContent: todayDpr.c.content,
+      recordId: primary.row.c.id,
+      date: primary.row.c.communicationDate,
+      dprDate: targetDate,
+      subject: primary.row.c.subject,
+      status: primary.status,
+      meta: primary.meta,
+      notes: primary.meta.revisionNotes || null,
+      revisionNotes: primary.meta.revisionNotes || null,
+      approvedBy: primary.meta.approvedBy || latestApproved?.meta?.approvedBy || null,
+      approvedRecordId: latestApproved?.row.c.id || null,
+      approvedCount: approvedRows.length,
+      totalTodayCount: sameDay.length,
+      todayReports: sameDay.map((x) => ({
+        id: x.row.c.id,
+        status: x.status,
+        totalLabour: x.meta.totalLabour ?? 0,
+        submittedAt: x.meta.submittedAt || null,
+        submittedBy: x.meta.submittedBy || x.row.c.participants || null,
+        approvedBy: x.meta.approvedBy || null,
+        entryNumber: x.meta.entryNumber || null,
+      })),
+      projectName: primary.row.pName,
+      rawContent: primary.row.c.content,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -526,23 +1022,35 @@ router.get("/dpr/yesterday", async (req, res): Promise<void> => {
 });
 
 // POST /api/dpr/submit
-router.post("/dpr/submit", async (req, res): Promise<void> => {
+router.post(
+  "/dpr/submit",
+  requireRole(["admin", "project_manager", "engineer", "qa_engineer", "supervisor"]),
+  async (req, res): Promise<void> => {
   try {
-    const me = await getCurrentUser();
+    const me = await resolveRequestUser(req);
     const b = req.body ?? {};
     const projectId = parseInt(b.projectId, 10);
     if (!projectId) {
       res.status(400).json({ error: "projectId required" });
       return;
     }
+    if (!(await ensureProjectAccess(req, res, projectId))) return;
 
     const [project] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
     const dprDate = b.date || new Date().toISOString().slice(0, 10);
+    const parsedDprCommDate = new Date(dprDate);
+    if (Number.isNaN(parsedDprCommDate.getTime())) {
+      res.status(400).json({ error: "Invalid DPR date" });
+      return;
+    }
+
+    const requestedRecordId = b.recordId ? parseInt(String(b.recordId), 10) : null;
+    const asNewEntry = Boolean(b.asNewEntry);
     const skilledLabour = parseInt(b.skilledLabour || 0, 10);
     const unSkilledLabour = parseInt(b.unSkilledLabour || 0, 10);
     const totalLabour = skilledLabour + unSkilledLabour;
     const weather = b.weather || "Clear / Sunny";
-    const status = b.status || "submitted";
+    const status = b.status === "draft" ? "draft" : "submitted";
 
     const safeStr = (val: any, fallback = ""): string => {
       if (typeof val === "string") return val;
@@ -564,7 +1072,53 @@ router.post("/dpr/submit", async (req, res): Promise<void> => {
     const machineryStr = safeStr(b.machinery, "Standard site tooling");
     const hindrancesStr = safeStr(b.hindrances || b.blockers, "None reported.");
 
-    const dprPayload = {
+    const existingRows = await db
+      .select()
+      .from(communicationsTable)
+      .where(
+        and(
+          eq(communicationsTable.projectId, projectId),
+          eq(communicationsTable.communicationType, "dpr")
+        )
+      )
+      .orderBy(desc(communicationsTable.communicationDate), desc(communicationsTable.id));
+
+    const editableStatuses = ["draft", "submitted", "revision_requested"];
+    const withMeta = existingRows.map((row) => {
+      const meta = extractMeta(row.content, "DPR_META") || {};
+      return {
+        row,
+        meta,
+        status: String(meta.status || "draft").toLowerCase(),
+        dateKey: getDprDateKey(row),
+      };
+    });
+    const sameDayRows = withMeta.filter((r) => r.dateKey === dprDate);
+
+    let targetEntry: (typeof withMeta)[number] | null = null;
+    if (requestedRecordId) {
+      targetEntry = withMeta.find((r) => r.row.id === requestedRecordId) || null;
+      if (!targetEntry) {
+        res.status(404).json({ error: "DPR record not found" });
+        return;
+      }
+      if (!assertTransition(res, targetEntry.status, editableStatuses, "update DPR", me?.activeRole, false)) {
+        return;
+      }
+    } else if (!asNewEntry) {
+      // Only update an existing editable DPR for this project & date; if earlier DPR(s) are already approved,
+      // insert a fresh follow-up / additional shift DPR instead of mutating the approved record.
+      targetEntry = sameDayRows.find((r) => editableStatuses.includes(r.status)) || null;
+    }
+
+    const entryNumber = targetEntry
+      ? targetEntry.meta.entryNumber
+      : sameDayRows.length > 0
+      ? sameDayRows.length + 1
+      : undefined;
+
+    const existingMeta = targetEntry?.meta || {};
+    const dprPayload: Record<string, any> = {
       date: dprDate,
       projectId,
       projectName: project?.name || `Project #${projectId}`,
@@ -578,9 +1132,22 @@ router.post("/dpr/submit", async (req, res): Promise<void> => {
       hindrances: hindrancesStr,
       quantities: Array.isArray(b.quantities) ? b.quantities : (Array.isArray(b.tasksCompleted) ? b.tasksCompleted : []),
       photos: b.photos || [],
+      gpsCoordinates:
+        typeof b.gpsCoordinates === "string" && b.gpsCoordinates.trim()
+          ? b.gpsCoordinates.trim()
+          : existingMeta.gpsCoordinates,
       status, // 'draft' | 'submitted' | 'approved' | 'revision_requested'
       submittedAt: new Date().toISOString(),
       submittedBy: me.name,
+      ...(entryNumber ? { entryNumber } : {}),
+      ...(targetEntry?.status === "revision_requested"
+        ? {
+            previousRevisionNotes: existingMeta.revisionNotes,
+            returnedBy: existingMeta.returnedBy,
+            returnedAt: existingMeta.returnedAt,
+            resubmittedAt: new Date().toISOString(),
+          }
+        : {}),
     };
 
     const formattedContent = `[DPR_META]${JSON.stringify(dprPayload)}[/DPR_META]
@@ -596,55 +1163,49 @@ ${machineryStr.trim() || "Standard site tooling"}
 ${hindrancesStr.trim() || "None."}
 `;
 
+    const entrySuffix = entryNumber && entryNumber > 1 ? ` (Entry #${entryNumber})` : "";
     const subject = `DPR: ${new Date(dprDate).toLocaleDateString("en-IN", {
       month: "short",
       day: "numeric",
       year: "numeric",
-    })} — ${totalLabour} Workers (${weather}) [STATUS: ${status}]`;
-
-    // Check if a DPR already exists for this project on this date to update rather than duplicate
-    const existingRows = await db
-      .select()
-      .from(communicationsTable)
-      .where(
-        and(
-          eq(communicationsTable.projectId, projectId),
-          eq(communicationsTable.communicationType, "dpr")
-        )
-      );
-
-    const existingDpr = existingRows.find(
-      (r) => new Date(r.communicationDate).toISOString().slice(0, 10) === dprDate
-    );
+    })}${entrySuffix} — ${totalLabour} Workers (${weather}) [STATUS: ${status}]`;
 
     let savedRecord;
-    if (existingDpr) {
-      const [updated] = await db
-        .update(communicationsTable)
-        .set({
-          subject,
-          content: formattedContent,
-          participants: me.name,
-          communicationDate: new Date(dprDate),
-        })
-        .where(eq(communicationsTable.id, existingDpr.id))
-        .returning();
+    if (targetEntry) {
+      const [updated] = await updateReturning(db, communicationsTable, eq(communicationsTable.id, targetEntry.row.id), {
+        subject,
+        content: formattedContent,
+        participants: me.name,
+        communicationDate: parsedDprCommDate,
+      });
       savedRecord = updated;
     } else {
-      const [inserted] = await db
-        .insert(communicationsTable)
-        .values({
-          projectId,
-          communicationType: "dpr",
-          subject,
-          content: formattedContent,
-          communicationDate: new Date(dprDate),
-          participants: me.name,
-          createdById: me.id,
-        })
-        .returning();
+      const [inserted] = await insertReturning(db, communicationsTable, {
+        tenantId: Number(me.tenantId) || 1,
+        projectId,
+        communicationType: "dpr",
+        subject,
+        content: formattedContent,
+        communicationDate: parsedDprCommDate,
+        participants: me.name,
+        createdById: me.id,
+      });
       savedRecord = inserted;
     }
+
+    await emitWorkflowEvent({
+      type: "dpr_updated",
+      projectId,
+      actorId: me.id,
+      targetRoles: status === "submitted" ? ["project_manager"] : [],
+      entityType: "dpr",
+      entityId: savedRecord!.id,
+      title: `DPR ${status === "draft" ? "Saved" : "Submitted"}: ${project?.name || `Project #${projectId}`}`,
+      message: `${me.name} logged DPR for ${dprDate} (${totalLabour} workers).`,
+      link: `/projects/${projectId}?tab=dpr`,
+      auditActivity: `DPR ${status} on project #${projectId} (${dprDate})`,
+      payload: { status, recordId: savedRecord!.id, dprDate, totalLabour },
+    });
 
     res.status(201).json({
       success: true,
@@ -658,9 +1219,10 @@ ${hindrancesStr.trim() || "None."}
 });
 
 // GET /api/dpr/pending-approvals
-router.get("/dpr/pending-approvals", async (_req, res): Promise<void> => {
+router.get("/dpr/pending-approvals", async (req, res): Promise<void> => {
   try {
-    const rows = await db
+    const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin"]);
+    const rowsRaw = await db
       .select({
         c: communicationsTable,
         pName: projectsTable.name,
@@ -671,12 +1233,19 @@ router.get("/dpr/pending-approvals", async (_req, res): Promise<void> => {
       .from(communicationsTable)
       .leftJoin(projectsTable, eq(projectsTable.id, communicationsTable.projectId))
       .leftJoin(usersTable, eq(usersTable.id, communicationsTable.createdById))
-      .where(eq(communicationsTable.communicationType, "dpr"))
+      .where(and(eq(communicationsTable.tenantId, tenantId), eq(communicationsTable.communicationType, "dpr")))
       .orderBy(desc(communicationsTable.communicationDate));
+
+    const rows = isOrgWide
+      ? rowsRaw
+      : rowsRaw.filter((r) => r.c.projectId != null && visibleProjectIds?.has(Number(r.c.projectId)));
 
     const pending = rows
       .map((r) => {
         const meta = extractMeta(r.c.content, "DPR_META") || {};
+        const skilled = Number(meta.skilledLabour || 0);
+        const unskilled = Number(meta.unSkilledLabour || 0);
+        const totalLabour = meta.totalLabour ?? meta.laborHeadcount ?? (skilled + unskilled);
         return {
           id: r.c.id,
           projectId: r.c.projectId,
@@ -688,9 +1257,9 @@ router.get("/dpr/pending-approvals", async (_req, res): Promise<void> => {
           date: r.c.communicationDate,
           meta,
           status: meta.status || "submitted",
-          workExecuted: meta.workExecuted || "",
+          workExecuted: meta.workExecuted || meta.workCompleted || "",
           hindrances: meta.hindrances || "",
-          totalLabour: meta.totalLabour || 0,
+          totalLabour,
           machinery: meta.machinery || "",
           photos: meta.photos || [],
           quantities: meta.quantities || [],
@@ -705,10 +1274,11 @@ router.get("/dpr/pending-approvals", async (_req, res): Promise<void> => {
 });
 
 // POST /api/dpr/:id/approve
-router.post("/dpr/:id/approve", async (req, res): Promise<void> => {
+router.post("/dpr/:id/approve", requireRole(["admin", "project_manager"]), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id as string, 10);
-    const me = await getCurrentUser();
+    const id = requireParamId(req, res);
+    if (!id) return;
+    const me = await resolveRequestUser(req);
 
     const [dpr] = await db
       .select()
@@ -719,8 +1289,10 @@ router.post("/dpr/:id/approve", async (req, res): Promise<void> => {
       res.status(404).json({ error: "DPR not found" });
       return;
     }
+    if (dpr.projectId && !(await ensureProjectAccess(req, res, dpr.projectId))) return;
 
     const currentMeta = extractMeta(dpr.content, "DPR_META") || {};
+    if (!assertTransition(res, currentMeta.status || "submitted", ["submitted", "revision_requested", "draft"], "approve DPR", me?.activeRole)) return;
     const updatedMeta = {
       ...currentMeta,
       status: "approved",
@@ -740,6 +1312,21 @@ router.post("/dpr/:id/approve", async (req, res): Promise<void> => {
       })
       .where(eq(communicationsTable.id, id));
 
+    await emitWorkflowEvent({
+      type: "dpr_updated",
+      projectId: dpr.projectId,
+      actorId: me.id,
+      targetRoles: ["engineer", "supervisor"],
+      targetUserIds: [dpr.createdById],
+      entityType: "dpr",
+      entityId: dpr.id,
+      title: "DPR Approved",
+      message: `${dpr.subject.replace(/\[STATUS:[^\]]+\]/, "").trim()} approved by ${me.name}.`,
+      link: dpr.projectId ? `/projects/${dpr.projectId}?tab=dpr` : "/notifications",
+      auditActivity: `Approved DPR #${dpr.id}`,
+      payload: { status: "approved", recordId: dpr.id },
+    });
+
     res.json({ success: true, status: "approved" });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -747,10 +1334,11 @@ router.post("/dpr/:id/approve", async (req, res): Promise<void> => {
 });
 
 // POST /api/dpr/:id/request-revision
-router.post("/dpr/:id/request-revision", async (req, res): Promise<void> => {
+router.post("/dpr/:id/request-revision", requireRole(["admin", "project_manager"]), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id as string, 10);
-    const me = await getCurrentUser();
+    const id = requireParamId(req, res);
+    if (!id) return;
+    const me = await resolveRequestUser(req);
     const notes = req.body?.notes || "Please update site execution details.";
 
     const [dpr] = await db
@@ -762,8 +1350,10 @@ router.post("/dpr/:id/request-revision", async (req, res): Promise<void> => {
       res.status(404).json({ error: "DPR not found" });
       return;
     }
+    if (dpr.projectId && !(await ensureProjectAccess(req, res, dpr.projectId))) return;
 
     const currentMeta = extractMeta(dpr.content, "DPR_META") || {};
+    if (!assertTransition(res, currentMeta.status || "submitted", ["submitted", "approved", "draft"], "request DPR revision", me?.activeRole)) return;
     const updatedMeta = {
       ...currentMeta,
       status: "revision_requested",
@@ -783,6 +1373,21 @@ router.post("/dpr/:id/request-revision", async (req, res): Promise<void> => {
       })
       .where(eq(communicationsTable.id, id));
 
+    await emitWorkflowEvent({
+      type: "dpr_updated",
+      projectId: dpr.projectId,
+      actorId: me.id,
+      targetRoles: ["engineer"],
+      targetUserIds: [dpr.createdById],
+      entityType: "dpr",
+      entityId: dpr.id,
+      title: "DPR Revision Requested",
+      message: `${notes}`,
+      link: dpr.projectId ? `/projects/${dpr.projectId}?tab=dpr` : "/notifications",
+      auditActivity: `Requested revision on DPR #${dpr.id}`,
+      payload: { status: "revision_requested", recordId: dpr.id, revisionNotes: notes },
+    });
+
     res.json({ success: true, status: "revision_requested", revisionNotes: notes });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -794,8 +1399,30 @@ router.post("/dpr/:id/request-revision", async (req, res): Promise<void> => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 // GET /api/approvals/summary
-router.get("/approvals/summary", async (_req, res): Promise<void> => {
+router.get("/approvals/summary", async (req, res): Promise<void> => {
   try {
+    const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+    const tenantId = Number(me?.tenantId) || 1;
+    const role = me?.activeRole || "viewer";
+    const isAdmin = role === "admin";
+
+    let visibleProjectIds: Set<number> | null = null;
+    if (!isAdmin && me) {
+      const allProjects = await db.select().from(projectsTable).where(eq(projectsTable.tenantId, tenantId));
+      const visible = allProjects.filter((p) => isProjectVisibleToUser(p, me));
+      visibleProjectIds = new Set(visible.map((p) => p.id));
+      if (visibleProjectIds.size === 0) {
+        res.json({
+          totalCount: 0,
+          dprs: [],
+          materialRequests: [],
+          expenses: [],
+          raBills: [],
+        });
+        return;
+      }
+    }
+
     // 1. Pending DPRs
     const dprRows = await db
       .select({
@@ -806,12 +1433,16 @@ router.get("/approvals/summary", async (_req, res): Promise<void> => {
       .from(communicationsTable)
       .leftJoin(projectsTable, eq(projectsTable.id, communicationsTable.projectId))
       .leftJoin(usersTable, eq(usersTable.id, communicationsTable.createdById))
-      .where(eq(communicationsTable.communicationType, "dpr"))
+      .where(and(eq(communicationsTable.tenantId, tenantId), eq(communicationsTable.communicationType, "dpr")))
       .orderBy(desc(communicationsTable.communicationDate));
 
     const pendingDprs = dprRows
+      .filter((r) => !visibleProjectIds || (r.c.projectId != null && visibleProjectIds.has(Number(r.c.projectId))))
       .map((r) => {
         const meta = extractMeta(r.c.content, "DPR_META") || {};
+        const totalLabour =
+          Number(meta.totalLabour) ||
+          Number(meta.skilledLabour || 0) + Number(meta.unSkilledLabour || 0);
         return {
           id: r.c.id,
           type: "dpr" as const,
@@ -821,6 +1452,8 @@ router.get("/approvals/summary", async (_req, res): Promise<void> => {
           submittedBy: r.uName || r.c.participants || "Site Engineer",
           date: r.c.communicationDate,
           status: meta.status || "submitted",
+          totalLabour,
+          laborHeadcount: totalLabour,
           meta,
         };
       })
@@ -836,24 +1469,37 @@ router.get("/approvals/summary", async (_req, res): Promise<void> => {
       .from(materialRequestsTable)
       .leftJoin(projectsTable, eq(projectsTable.id, materialRequestsTable.projectId))
       .leftJoin(usersTable, eq(usersTable.id, materialRequestsTable.createdById))
+      .where(eq(materialRequestsTable.tenantId, tenantId))
       .orderBy(desc(materialRequestsTable.createdAt));
 
+    const mrItemsAll = await db.select().from(materialRequestItemsTable).where(eq(materialRequestItemsTable.tenantId, tenantId));
+    const mrItemsMap = new Map<number, typeof mrItemsAll>();
+    for (const item of mrItemsAll) {
+      const list = mrItemsMap.get(item.mrId) || [];
+      list.push(item);
+      mrItemsMap.set(item.mrId, list);
+    }
+
     const pendingMrs = mrRows
+      .filter((r) => !visibleProjectIds || (r.mr.projectId != null && visibleProjectIds.has(Number(r.mr.projectId))))
       .filter((r) => r.mr.status === "pending" || r.mr.status === "submitted")
-      .map((r) => ({
-        id: r.mr.id,
-        type: "material_request" as const,
-        title: `Material Request: ${r.mr.requestNumber}`,
-        projectId: r.mr.projectId,
-        projectName: r.pName || "Site Warehouse",
-        submittedBy: r.uName || "Site Store",
-        date: r.mr.createdAt,
-        status: r.mr.status,
-        requiredDate: r.mr.requiredDate,
-        itemsCount: Array.isArray(r.mr.items) ? r.mr.items.length : 1,
-        items: r.mr.items,
-        notes: r.mr.notes,
-      }));
+      .map((r) => {
+        const items = mrItemsMap.get(r.mr.id) || [];
+        return {
+          id: r.mr.id,
+          type: "material_request" as const,
+          title: r.mr.title || `MR# ${r.mr.id}` || "Material Requisition",
+          projectId: r.mr.projectId,
+          projectName: r.pName || "Site Warehouse",
+          submittedBy: r.uName || "Site Store",
+          date: r.mr.createdAt,
+          status: r.mr.status,
+          requiredDate: r.mr.requiredByDate,
+          itemsCount: items.length > 0 ? items.length : 1,
+          items,
+          notes: r.mr.description,
+        };
+      });
 
     // 3. Pending Field Expenses
     const expenseRows = await db
@@ -865,10 +1511,12 @@ router.get("/approvals/summary", async (_req, res): Promise<void> => {
       .from(expensesTable)
       .leftJoin(projectsTable, eq(projectsTable.id, expensesTable.projectId))
       .leftJoin(usersTable, eq(usersTable.id, expensesTable.submittedById))
+      .where(eq(expensesTable.tenantId, tenantId))
       .orderBy(desc(expensesTable.expenseDate));
 
     const pendingExpenses = expenseRows
-      .filter((r) => r.e.approvalStatus === "pending_approval" || r.e.approvalStatus === "pending")
+      .filter((r) => !visibleProjectIds || (r.e.projectId != null && visibleProjectIds.has(Number(r.e.projectId))))
+      .filter((r) => r.e.status === "pending_approval" || r.e.status === "pending" || r.e.status === "submitted")
       .map((r) => ({
         id: r.e.id,
         type: "expense" as const,
@@ -879,9 +1527,9 @@ router.get("/approvals/summary", async (_req, res): Promise<void> => {
         projectName: r.pName || "Site Float",
         submittedBy: r.uName || "Site In-Charge",
         date: r.e.expenseDate,
-        status: r.e.approvalStatus,
+        status: r.e.status,
         receiptUrl: r.e.receiptUrl,
-        notes: r.e.notes,
+        notes: r.e.description,
       }));
 
     // 4. Pending RA Bills (Client Bills requiring PM verification)
@@ -892,10 +1540,14 @@ router.get("/approvals/summary", async (_req, res): Promise<void> => {
       })
       .from(raBillsTable)
       .leftJoin(projectsTable, eq(projectsTable.id, raBillsTable.projectId))
+      .where(eq(raBillsTable.tenantId, tenantId))
       .orderBy(desc(raBillsTable.createdAt));
 
     const pendingRaBills = raRows
-      .filter((r) => r.ra.status === "draft" || r.ra.status === "submitted" || r.ra.status === "revision_requested")
+      .filter((r) => !visibleProjectIds || (r.ra.projectId != null && visibleProjectIds.has(Number(r.ra.projectId))))
+      .filter((r) =>
+        ["submitted", "verified", "revision_requested"].includes(r.ra.status)
+      )
       .map((r) => ({
         id: r.ra.id,
         type: "ra_bill" as const,
@@ -930,9 +1582,13 @@ router.get("/approvals/summary", async (_req, res): Promise<void> => {
 router.get("/field/store-overview", async (req, res): Promise<void> => {
   try {
     const projectId = req.query.projectId ? Number(req.query.projectId) : undefined;
+    const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin"]);
     
     // 1. Fetch materials
-    let allMaterials = await db.select().from(materialsTable);
+    let allMaterials = await db.select().from(materialsTable).where(eq(materialsTable.tenantId, tenantId));
+    if (!isOrgWide) {
+      allMaterials = allMaterials.filter((m: any) => !m.projectId || visibleProjectIds?.has(Number(m.projectId)));
+    }
     if (projectId) {
       allMaterials = allMaterials.filter((m: any) => !m.projectId || m.projectId === projectId);
     }
@@ -971,10 +1627,14 @@ router.get("/field/store-overview", async (req, res): Promise<void> => {
       })
       .from(purchaseOrdersTable)
       .leftJoin(vendorsTable, eq(vendorsTable.id, purchaseOrdersTable.vendorId))
+      .where(eq(purchaseOrdersTable.tenantId, tenantId))
       .orderBy(desc(purchaseOrdersTable.createdAt));
 
     const pendingArrivals = poRows
       .filter((r: any) => {
+        if (!isOrgWide && r.po.projectId != null && !visibleProjectIds?.has(Number(r.po.projectId))) {
+          return false;
+        }
         const matchesProject = !projectId || r.po.projectId === projectId;
         const isPending =
           r.po.status === "issued" ||
@@ -1009,6 +1669,7 @@ router.get("/field/store-overview", async (req, res): Promise<void> => {
 
     const recentMovements: any[] = [];
     for (const row of commRows) {
+      if (!isOrgWide && row.c.projectId != null && !visibleProjectIds?.has(Number(row.c.projectId))) continue;
       if (projectId && row.c.projectId && row.c.projectId !== projectId) continue;
       
       const grnMeta = extractMeta<any>(row.c.content, "STORE_GRN");
@@ -1069,9 +1730,12 @@ router.get("/field/store-overview", async (req, res): Promise<void> => {
 });
 
 // POST /api/field/store-receive (GRN Receipt)
-router.post("/field/store-receive", async (req, res): Promise<void> => {
+router.post(
+  "/field/store-receive",
+  requireRole(["admin", "storekeeper", "project_manager", "engineer"]),
+  async (req, res): Promise<void> => {
   try {
-    const me = await getCurrentUser();
+    const me = await resolveRequestUser(req);
     const {
       projectId,
       poId,
@@ -1090,11 +1754,24 @@ router.post("/field/store-receive", async (req, res): Promise<void> => {
       return;
     }
 
-    const resolvedProject = projectId ? Number(projectId) : 1;
+    const tenantId = Number(me?.tenantId) || 1;
+    const resolvedProject = await resolveProjectForUser(projectId, me?.id, tenantId);
+    if (!(await ensureProjectAccess(req, res, resolvedProject))) return;
     let targetMaterial: any = null;
+    let isNewMaterial = false;
 
     if (materialId) {
-      const found = await db.select().from(materialsTable).where(eq(materialsTable.id, Number(materialId))).limit(1);
+      const found = await db
+        .select()
+        .from(materialsTable)
+        .where(
+          and(
+            eq(materialsTable.tenantId, tenantId),
+            eq(materialsTable.id, Number(materialId)),
+            or(eq(materialsTable.projectId, resolvedProject), isNull(materialsTable.projectId)),
+          ),
+        )
+        .limit(1);
       targetMaterial = found[0];
     }
 
@@ -1102,7 +1779,13 @@ router.post("/field/store-receive", async (req, res): Promise<void> => {
       const match = await db
         .select()
         .from(materialsTable)
-        .where(eq(materialsTable.name, String(materialName).trim()))
+        .where(
+          and(
+            eq(materialsTable.tenantId, tenantId),
+            or(eq(materialsTable.projectId, resolvedProject), isNull(materialsTable.projectId)),
+            eq(materialsTable.name, String(materialName).trim()),
+          ),
+        )
         .limit(1);
       targetMaterial = match[0];
     }
@@ -1118,9 +1801,8 @@ router.post("/field/store-receive", async (req, res): Promise<void> => {
         .where(eq(materialsTable.id, targetMaterial.id));
     } else {
       // Create new material record in site store
-      const inserted = await db
-        .insert(materialsTable)
-        .values({
+      const inserted = await insertReturning(db, materialsTable, {
+          tenantId: Number(me.tenantId) || 1,
           projectId: resolvedProject,
           name: materialName || "Site Material",
           description: notes || "Received via GRN mobile entry",
@@ -1132,24 +1814,38 @@ router.post("/field/store-receive", async (req, res): Promise<void> => {
           quantityConsumed: "0",
           minimumStock: "10",
           reorderLevel: "20",
-        })
-        .returning();
+        });
       targetMaterial = inserted[0];
+      isNewMaterial = true;
     }
 
-    // Update Purchase Order if linked
+    // Update Purchase Order & linked MR if present
+    let linkedPo: any = null;
     if (poId) {
-      await db
-        .update(purchaseOrdersTable)
-        .set({
-          grnNumber: challanNumber || `GRN-${Date.now().toString().slice(-6)}`,
-          inspectionStatus: "passed",
-          status: "delivered",
-          inspectedById: me.id,
-          inspectedAt: new Date(),
-          inspectionNotes: notes || "Checked & received in full on site.",
-        })
-        .where(eq(purchaseOrdersTable.id, Number(poId)));
+      const [poRec] = await db
+        .select()
+        .from(purchaseOrdersTable)
+        .where(eq(purchaseOrdersTable.id, Number(poId)))
+        .limit(1);
+      if (poRec) {
+        if (poRec.projectId && !(await ensureProjectAccess(req, res, poRec.projectId))) return;
+        const grnNum = challanNumber || `GRN-${Date.now().toString().slice(-6)}`;
+        const [updPo] = await updateReturning(db, purchaseOrdersTable, eq(purchaseOrdersTable.id, Number(poId)), {
+            grnNumber: grnNum,
+            inspectionStatus: "passed",
+            status: "delivered",
+            inspectedById: me.id,
+            inspectedAt: new Date(),
+            inspectionNotes: notes || "Checked & received in full on site.",
+          });
+        linkedPo = updPo;
+        if (poRec.materialRequestId) {
+          await db
+            .update(materialRequestsTable)
+            .set({ status: "fulfilled" })
+            .where(eq(materialRequestsTable.id, poRec.materialRequestId));
+        }
+      }
     }
 
     // Record GRN audit entry
@@ -1159,7 +1855,7 @@ router.post("/field/store-receive", async (req, res): Promise<void> => {
       quantity: qty,
       unit: targetMaterial?.unit || unit,
       poId: poId || null,
-      challanNumber: challanNumber || `DC-${Date.now().toString().slice(-6)}`,
+      challanNumber: linkedPo?.grnNumber || challanNumber || `DC-${Date.now().toString().slice(-6)}`,
       challanPhotoUrl: challanPhotoUrl || null,
       notes: notes || "",
       receivedBy: me.name,
@@ -1167,6 +1863,7 @@ router.post("/field/store-receive", async (req, res): Promise<void> => {
     };
 
     await db.insert(communicationsTable).values({
+      tenantId: Number(me.tenantId) || 1,
       projectId: resolvedProject,
       communicationType: "note",
       subject: `Store GRN: ${qty} ${grnData.unit} of ${grnData.materialName}`,
@@ -1175,12 +1872,26 @@ router.post("/field/store-receive", async (req, res): Promise<void> => {
       createdById: me.id,
     });
 
+    await emitWorkflowEvent({
+      type: "po_updated",
+      projectId: resolvedProject,
+      actorId: me.id,
+      targetRoles: ["accountant", "project_manager", "procurement_officer"],
+      entityType: "grn",
+      entityId: linkedPo?.id ?? targetMaterial?.id ?? null,
+      title: `Store GRN Recorded: ${grnData.challanNumber}`,
+      message: `${qty} ${grnData.unit} of ${grnData.materialName} received at site store.`,
+      link: `/procurement/stock`,
+      auditActivity: `Store GRN ${grnData.challanNumber}: ${qty} ${grnData.unit} of ${grnData.materialName}`,
+      payload: grnData,
+    });
+
     res.json({
       success: true,
       grnNumber: grnData.challanNumber,
       materialName: grnData.materialName,
       quantityReceived: qty,
-      newStock: targetMaterial ? Number(targetMaterial.quantityOnHand || 0) + qty : qty,
+      newStock: isNewMaterial ? qty : (targetMaterial ? Number(targetMaterial.quantityOnHand || 0) + qty : qty),
       message: "Material received into site store inventory.",
     });
   } catch (err: any) {
@@ -1189,9 +1900,12 @@ router.post("/field/store-receive", async (req, res): Promise<void> => {
 });
 
 // POST /api/field/store-issue (Material Issue to Foreman/Work Package)
-router.post("/field/store-issue", async (req, res): Promise<void> => {
+router.post(
+  "/field/store-issue",
+  requireRole(["admin", "storekeeper", "project_manager", "engineer"]),
+  async (req, res): Promise<void> => {
   try {
-    const me = await getCurrentUser();
+    const me = await resolveRequestUser(req);
     const {
       projectId,
       materialId,
@@ -1210,17 +1924,36 @@ router.post("/field/store-issue", async (req, res): Promise<void> => {
       return;
     }
 
-    const resolvedProject = projectId ? Number(projectId) : 1;
+    const tenantId = Number(me?.tenantId) || 1;
+    const resolvedProject = await resolveProjectForUser(projectId, me?.id, tenantId);
+    if (!(await ensureProjectAccess(req, res, resolvedProject))) return;
     let targetMaterial: any = null;
+    let isNewMaterial = false;
 
     if (materialId) {
-      const found = await db.select().from(materialsTable).where(eq(materialsTable.id, Number(materialId))).limit(1);
+      const found = await db
+        .select()
+        .from(materialsTable)
+        .where(
+          and(
+            eq(materialsTable.tenantId, tenantId),
+            eq(materialsTable.id, Number(materialId)),
+            or(eq(materialsTable.projectId, resolvedProject), isNull(materialsTable.projectId)),
+          ),
+        )
+        .limit(1);
       targetMaterial = found[0];
     } else if (materialName) {
       const match = await db
         .select()
         .from(materialsTable)
-        .where(eq(materialsTable.name, String(materialName).trim()))
+        .where(
+          and(
+            eq(materialsTable.tenantId, tenantId),
+            or(eq(materialsTable.projectId, resolvedProject), isNull(materialsTable.projectId)),
+            eq(materialsTable.name, String(materialName).trim()),
+          ),
+        )
         .limit(1);
       targetMaterial = match[0];
     }
@@ -1258,6 +1991,7 @@ router.post("/field/store-issue", async (req, res): Promise<void> => {
     };
 
     await db.insert(communicationsTable).values({
+      tenantId: Number(me.tenantId) || 1,
       projectId: resolvedProject,
       communicationType: "note",
       subject: `Store Issue: ${qty} ${issueData.unit} of ${targetMaterial.name} to ${issueData.issuedTo}`,
@@ -1266,10 +2000,25 @@ router.post("/field/store-issue", async (req, res): Promise<void> => {
       createdById: me.id,
     });
 
+    await emitWorkflowEvent({
+      type: "stock_transfer_updated",
+      projectId: resolvedProject,
+      actorId: me.id,
+      targetRoles: ["engineer", "supervisor"],
+      entityType: "material",
+      entityId: targetMaterial.id,
+      auditActivity: `Issued ${qty} ${targetMaterial.unit} of ${targetMaterial.name} to ${issueData.issuedTo}`,
+      emitPerformanceUpdate: false,
+      payload: { materialId: targetMaterial.id, remainingStock: remainingQty },
+    });
+
+    const issueNumber = `ISS-${Date.now().toString().slice(-6)}`;
     res.json({
       success: true,
+      issueNumber,
       materialName: targetMaterial.name,
       issuedQuantity: qty,
+      quantityIssued: qty,
       remainingStock: remainingQty,
       message: `Issued ${qty} ${targetMaterial.unit} to ${issueData.issuedTo}. Stock updated.`,
     });
@@ -1285,7 +2034,7 @@ router.post("/field/store-issue", async (req, res): Promise<void> => {
 // GET /api/field/subcontractor-portal
 router.get("/field/subcontractor-portal", async (req, res): Promise<void> => {
   try {
-    const me = await getCurrentUser();
+    const { me, tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin"]);
     const projectId = req.query.projectId ? Number(req.query.projectId) : undefined;
 
     // 1. Fetch Assigned Work Packages (Tasks assigned to me or subcontractor scope)
@@ -1296,14 +2045,31 @@ router.get("/field/subcontractor-portal", async (req, res): Promise<void> => {
       })
       .from(tasksTable)
       .leftJoin(projectsTable, eq(projectsTable.id, tasksTable.projectId))
+      .where(eq(tasksTable.tenantId, tenantId))
       .orderBy(desc(tasksTable.createdAt));
 
     // Filter tasks safely for subcontractor: only tasks relevant to them
     const workPackages = taskRows
       .filter((r: any) => {
+        if (!isOrgWide && !visibleProjectIds?.has(Number(r.task.projectId))) return false;
         const matchesProject = !projectId || r.task.projectId === projectId;
-        const assignedToMe = r.task.assignedToId === me.id;
-        return matchesProject && (assignedToMe || me.activeRole === "subcontractor" || true);
+        if (!matchesProject) return false;
+
+        if (me.activeRole === "subcontractor") {
+          if (r.task.assignedToId === me.id) return true;
+          const desc = `${r.task.title} ${r.task.description || ""}`.toLowerCase();
+          const isTradeMatch =
+            desc.includes("mep") ||
+            desc.includes("hvac") ||
+            desc.includes("sprinkler") ||
+            desc.includes("duct") ||
+            desc.includes("electrical") ||
+            desc.includes("piping") ||
+            desc.includes("cable") ||
+            desc.includes("conduit");
+          return isTradeMatch;
+        }
+        return true;
       })
       .slice(0, 10)
       .map((r: any) => ({
@@ -1327,12 +2093,13 @@ router.get("/field/subcontractor-portal", async (req, res): Promise<void> => {
       })
       .from(communicationsTable)
       .leftJoin(usersTable, eq(usersTable.id, communicationsTable.createdById))
-      .where(eq(communicationsTable.communicationType, "note"))
+      .where(and(eq(communicationsTable.tenantId, tenantId), eq(communicationsTable.communicationType, "note")))
       .orderBy(desc(communicationsTable.createdAt))
       .limit(50);
 
     const claims: any[] = [];
     for (const row of commRows) {
+      if (!isOrgWide && row.c.projectId != null && !visibleProjectIds?.has(Number(row.c.projectId))) continue;
       if (projectId && row.c.projectId && row.c.projectId !== projectId) continue;
       const meta = extractMeta<any>(row.c.content, "SUBCON_CLAIM");
       if (meta) {
@@ -1361,10 +2128,11 @@ router.get("/field/subcontractor-portal", async (req, res): Promise<void> => {
       })
       .from(raBillsTable)
       .leftJoin(projectsTable, eq(projectsTable.id, raBillsTable.projectId))
+      .where(eq(raBillsTable.tenantId, tenantId))
       .orderBy(desc(raBillsTable.createdAt));
 
     const bills = raRows
-      .filter((r: any) => !projectId || r.ra.projectId === projectId)
+      .filter((r: any) => (isOrgWide || visibleProjectIds?.has(Number(r.ra.projectId))) && (!projectId || r.ra.projectId === projectId))
       .slice(0, 8)
       .map((r: any) => ({
         id: r.ra.id,
@@ -1397,9 +2165,12 @@ router.get("/field/subcontractor-portal", async (req, res): Promise<void> => {
 });
 
 // POST /api/field/subcontractor-measurement
-router.post("/field/subcontractor-measurement", async (req, res): Promise<void> => {
+router.post(
+  "/field/subcontractor-measurement",
+  requireRole(["admin", "subcontractor", "engineer", "project_manager"]),
+  async (req, res): Promise<void> => {
   try {
-    const me = await getCurrentUser();
+    const me = await resolveRequestUser(req);
     const {
       projectId,
       taskId,
@@ -1422,7 +2193,8 @@ router.post("/field/subcontractor-measurement", async (req, res): Promise<void> 
       return;
     }
 
-    const resolvedProject = projectId ? Number(projectId) : 1;
+    const resolvedProject = await resolveProjectForUser(projectId, me?.id, Number(me?.tenantId) || 1);
+    if (!(await ensureProjectAccess(req, res, resolvedProject))) return;
     const claimNumber = `MC-${Date.now().toString().slice(-6)}`;
 
     const claimData = {
@@ -1440,13 +2212,28 @@ router.post("/field/subcontractor-measurement", async (req, res): Promise<void> 
       submittedAt: new Date().toISOString(),
     };
 
-    await db.insert(communicationsTable).values({
+    const [inserted] = await insertReturning(db, communicationsTable, {
+      tenantId: Number(me.tenantId) || 1,
       projectId: resolvedProject,
       communicationType: "note",
       subject: `Measurement Claim: ${claimNumber} - ${claimData.workItem}`,
       content: `[SUBCON_CLAIM]${JSON.stringify(claimData)}[/SUBCON_CLAIM]\n\nQuantity Claim: ${qty} ${unit} at ${location}. Pending verification by Site Engineer / PM.`,
       communicationDate: new Date(),
       createdById: me.id,
+    });
+
+    await emitWorkflowEvent({
+      type: "mb_updated",
+      projectId: resolvedProject,
+      actorId: me.id,
+      targetRoles: ["engineer", "qa_engineer", "project_manager"],
+      entityType: "subcontractor_claim",
+      entityId: inserted?.id ?? null,
+      title: `Subcontractor Claim: ${claimNumber}`,
+      message: `${claimData.workItem} (${qty} ${unit}) submitted for verification.`,
+      link: `/projects/${resolvedProject}?tab=commercial-billing`,
+      auditActivity: `Submitted Subcontractor Measurement Claim ${claimNumber}`,
+      payload: claimData,
     });
 
     res.json({
@@ -1460,9 +2247,12 @@ router.post("/field/subcontractor-measurement", async (req, res): Promise<void> 
 });
 
 // POST /api/field/subcontractor-verify (Verify/Approve measurement by PM or Site Engineer)
-router.post("/field/subcontractor-verify", async (req, res): Promise<void> => {
+router.post(
+  "/field/subcontractor-verify",
+  requireRole(["admin", "engineer", "qa_engineer", "project_manager"]),
+  async (req, res): Promise<void> => {
   try {
-    const me = await getCurrentUser();
+    const me = await resolveRequestUser(req);
     const { communicationId, action, comment } = req.body;
 
     if (!communicationId || !action) {
@@ -1480,10 +2270,16 @@ router.post("/field/subcontractor-verify", async (req, res): Promise<void> => {
       res.status(404).json({ error: "Claim record not found" });
       return;
     }
+    if (found[0].projectId && !(await ensureProjectAccess(req, res, found[0].projectId))) return;
 
     const meta = extractMeta<any>(found[0].content, "SUBCON_CLAIM");
     if (!meta) {
       res.status(400).json({ error: "Record does not contain valid measurement claim" });
+      return;
+    }
+
+    if (action === "approve" && me.activeRole !== "admin" && !me.activeRole?.includes("project_manager")) {
+      res.status(403).json({ error: "Only Project Manager or Admin can final-approve subcontractor claims." });
       return;
     }
 
@@ -1494,12 +2290,27 @@ router.post("/field/subcontractor-verify", async (req, res): Promise<void> => {
       meta.verificationComment = comment;
     }
 
-    const updatedContent = updateMetaBlock(found[0].content, "SUBCON_CLAIM", meta);
+    const updatedContent = updateMetaBlock(found[0].content || "", "SUBCON_CLAIM", meta);
 
     await db
       .update(communicationsTable)
       .set({ content: updatedContent })
       .where(eq(communicationsTable.id, found[0].id));
+
+    await emitWorkflowEvent({
+      type: "mb_updated",
+      projectId: found[0].projectId,
+      actorId: me.id,
+      targetRoles: action === "verify" ? ["project_manager"] : ["subcontractor", "accountant"],
+      targetUserIds: [found[0].createdById, meta.submittedById],
+      entityType: "subcontractor_claim",
+      entityId: found[0].id,
+      title: `Claim ${meta.status.toUpperCase()}: ${meta.claimNumber}`,
+      message: `${meta.workItem} marked ${meta.status} by ${me.name}.`,
+      link: found[0].projectId ? `/projects/${found[0].projectId}?tab=commercial-billing` : "/notifications",
+      auditActivity: `Subcontractor Claim ${meta.claimNumber} -> ${meta.status}`,
+      payload: meta,
+    });
 
     res.json({
       success: true,
@@ -1520,6 +2331,7 @@ router.get("/field/supervisor-summary", async (req, res): Promise<void> => {
   try {
     const projectId = req.query.projectId ? Number(req.query.projectId) : undefined;
     const dateQuery = req.query.date ? String(req.query.date) : new Date().toISOString().slice(0, 10);
+    const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin"]);
 
     const commRows = await db
       .select({
@@ -1528,9 +2340,9 @@ router.get("/field/supervisor-summary", async (req, res): Promise<void> => {
       })
       .from(communicationsTable)
       .leftJoin(usersTable, eq(usersTable.id, communicationsTable.createdById))
-      .where(eq(communicationsTable.communicationType, "note"))
+      .where(and(eq(communicationsTable.tenantId, tenantId), or(eq(communicationsTable.communicationType, "note"), eq(communicationsTable.communicationType, "supervisor_log"))))
       .orderBy(desc(communicationsTable.createdAt))
-      .limit(30);
+      .limit(40);
 
     const logs: any[] = [];
     let todayGangTotal = 0;
@@ -1542,8 +2354,9 @@ router.get("/field/supervisor-summary", async (req, res): Promise<void> => {
     let helpers = 0;
 
     for (const row of commRows) {
+      if (!isOrgWide && row.c.projectId != null && !visibleProjectIds?.has(Number(row.c.projectId))) continue;
       if (projectId && row.c.projectId && row.c.projectId !== projectId) continue;
-      const meta = extractMeta<any>(row.c.content, "SUPERVISOR_LOG");
+      const meta = extractMeta<any>(row.c.content, "SUPERVISOR_LOG") || extractMeta<any>(row.c.content, "supervisor_meta");
       if (meta) {
         const logDate = String(meta.date || row.c.communicationDate || row.c.createdAt).slice(0, 10);
         if (logDate === dateQuery) {
@@ -1570,11 +2383,8 @@ router.get("/field/supervisor-summary", async (req, res): Promise<void> => {
     todayGangTotal = masons + carpenters + barBenders + painters + electricians + helpers;
 
     // Fetch open punch/defect items for this project
-    let punchQuery = db.select().from(punchListItemsTable).orderBy(desc(punchListItemsTable.createdAt));
-    let punches = await punchQuery;
-    if (projectId) {
-      punches = punches.filter((p: any) => p.projectId === projectId);
-    }
+    let punches = await db.select().from(punchListItemsTable).where(eq(punchListItemsTable.tenantId, tenantId)).orderBy(desc(punchListItemsTable.createdAt));
+    punches = punches.filter((p: any) => (isOrgWide || visibleProjectIds?.has(Number(p.projectId))) && (!projectId || p.projectId === projectId));
     const openPunches = punches.filter((p: any) => p.status === "open").slice(0, 5);
 
     res.json({
@@ -1589,6 +2399,7 @@ router.get("/field/supervisor-summary", async (req, res): Promise<void> => {
         helpers,
       },
       logs: logs.slice(0, 10),
+      workDoneToday: logs.slice(0, 10),
       openPunches: openPunches.map((p: any) => ({
         id: p.id,
         title: p.title,
@@ -1603,9 +2414,12 @@ router.get("/field/supervisor-summary", async (req, res): Promise<void> => {
 });
 
 // POST /api/field/supervisor-log
-router.post("/field/supervisor-log", async (req, res): Promise<void> => {
+router.post(
+  "/field/supervisor-log",
+  requireRole(["admin", "supervisor", "engineer", "project_manager"]),
+  async (req, res): Promise<void> => {
   try {
-    const me = await getCurrentUser();
+    const me = await resolveRequestUser(req);
     const {
       projectId,
       gangHeadcount = {},
@@ -1614,7 +2428,8 @@ router.post("/field/supervisor-log", async (req, res): Promise<void> => {
       photoUrl,
     } = req.body;
 
-    const resolvedProject = projectId ? Number(projectId) : 1;
+    const resolvedProject = await resolveProjectForUser(projectId, me?.id, Number(me?.tenantId) || 1);
+    if (!(await ensureProjectAccess(req, res, resolvedProject))) return;
     const todayStr = new Date().toISOString().slice(0, 10);
 
     const logData = {
@@ -1644,12 +2459,26 @@ router.post("/field/supervisor-log", async (req, res): Promise<void> => {
       logData.gangHeadcount.helpers;
 
     await db.insert(communicationsTable).values({
+      tenantId: Number(me.tenantId) || 1,
       projectId: resolvedProject,
       communicationType: "note",
       subject: `Supervisor Daily Log: ${totalMen} workers on site (${todayStr})`,
       content: `[SUPERVISOR_LOG]${JSON.stringify(logData)}[/SUPERVISOR_LOG]\n\nForeman daily muster logged for ${totalMen} crew members.`,
       communicationDate: new Date(),
       createdById: me.id,
+    });
+
+    await emitWorkflowEvent({
+      type: "supervisor_log_added",
+      projectId: resolvedProject,
+      actorId: me.id,
+      targetRoles: ["project_manager", "engineer"],
+      entityType: "supervisor_log",
+      title: `Supervisor Gang Log: ${totalMen} Workers`,
+      message: `${me.name} logged daily gang headcount (${totalMen} crew) on site.`,
+      link: `/projects/${resolvedProject}?tab=labour`,
+      auditActivity: `Supervisor gang log (${totalMen} crew) on project #${resolvedProject}`,
+      payload: logData,
     });
 
     res.json({

@@ -28,8 +28,6 @@ async function buildAll() {
     // - uses native modules and loads them dynamically (e.g. sharp)
     // - use path traversal to read files (e.g. @google-cloud/secret-manager loads sibling .proto files)
     external: [
-      "@electric-sql/*",
-      "@electric-sql/pglite",
       "*.node",
       "sharp",
       "better-sqlite3",
@@ -48,7 +46,6 @@ async function buildAll() {
       "dtrace-provider",
       "isolated-vm",
       "lightningcss",
-      "pg-native",
       "oracledb",
       "mongodb-client-encryption",
       "nodemailer",
@@ -81,7 +78,6 @@ async function buildAll() {
       "kerberos",
       "leveldown",
       "miniflare",
-      "mysql2",
       "newrelic",
       "odbc",
       "piscina",

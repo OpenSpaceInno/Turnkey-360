@@ -1,98 +1,379 @@
-import { Router, type IRouter } from "express";
-import { eq, desc, asc } from "drizzle-orm";
+import { Router, type IRouter, type Request } from "express";
+import { eq, desc, asc, and, sql } from "drizzle-orm";
 import {
   db,
   projectsTable,
+  tenantsTable,
   tasksTable,
   budgetItemsTable,
   raBillsTable,
   stakeholdersTable,
   usersTable,
   punchListItemsTable,
+  qualityChecklistsTable,
+  invoicesTable,
+  vendorInvoicesTable,
+  expensesTable,
+  financialInstrumentsTable,
+  materialsTable,
+  materialRequestsTable,
+  rfqsTable,
+  purchaseOrdersTable,
+  communicationsTable,
+  meetingsTable,
+  documentsTable,
+  variationOrdersTable,
+  measurementBooksTable,
+  cpmScheduleTasksTable,
+  projectRiskAssessmentsTable,
+  boqTakeoffsTable,
+  retentionRecordsTable,
+  subcontractorWorkOrdersTable,
+  clientRfisTable,
+  clientDlpDefectsTable,
+  clientMaterialApprovalsTable,
+  clientHandoverItemsTable,
+  nonConformanceReportsTable,
+  safetyBriefingsTable,
+  workerAttendanceTable,
+  equipmentUsageLogsTable,
+  equipmentTable,
 } from "@workspace/db";
 import { numKeys } from "../lib/transforms";
 import { getCurrentUser } from "../lib/session";
+import { requireRole, resolveRequestUser } from "../lib/auth-middleware";
+import {
+  parseLeadershipAssignments,
+  isProjectVisibleToUser,
+} from "../lib/project-visibility";
+import { emitWorkflowEvent, recomputeProjectProgress } from "../lib/workflow-events";
+import { insertReturning, updateReturning } from "../lib/db-helpers";
+import { requireParamId, toDateOnlyOrNull, toDecimalStringOrNull } from "../lib/request-helpers";
+
+export { parseLeadershipAssignments, isProjectVisibleToUser };
 
 const router: IRouter = Router();
 
-const fProj = (r: Record<string, unknown>) => numKeys(r, ["budget"]);
+const fProj = (r: Record<string, unknown>) =>
+  numKeys(r, ["budget", "contractValue", "approvedBudget", "pettyCashFloat"]);
 const fBudget = (r: Record<string, unknown>) =>
   numKeys(r, ["budgeted", "actual", "committed"]);
-const fRa = (r: Record<string, unknown>) => numKeys(r, ["amount"]);
+const fRa = (r: Record<string, unknown>) =>
+  numKeys(r, [
+    "amount",
+    "grossAmount",
+    "retentionPercent",
+    "retentionAmount",
+    "advanceDeduction",
+    "netBillableAmount",
+    "workCompletionPercent",
+  ]);
 
-router.get("/projects", async (_req, res): Promise<void> => {
+const CAN_VIEW_PROJECT_BUDGET = ["admin", "accountant", "project_manager"];
+
+export async function getUserScope(
+  req: Request,
+  orgWideRoles: string[] = ["admin"]
+) {
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const tenantId = Number(me?.tenantId) || 1;
+  const role = me?.activeRole || "viewer";
+  const isAdmin = role === "admin";
+  const isOrgWide = isAdmin || orgWideRoles.includes(role);
+  if (isOrgWide) {
+    return { me, tenantId, isAdmin, isOrgWide: true, visibleProjectIds: null as Set<number> | null };
+  }
+  const allProjects = await db.select().from(projectsTable).where(eq(projectsTable.tenantId, tenantId));
+  const visibleProjectIds = new Set(
+    allProjects.filter((p) => isProjectVisibleToUser(p, me)).map((p) => p.id)
+  );
+  return { me, tenantId, isAdmin, isOrgWide: false, visibleProjectIds };
+}
+
+export async function ensureProjectAccess(
+  req: Request,
+  res: import("express").Response,
+  projectId: number | string | null | undefined,
+  orgWideRoles: string[] = ["admin"]
+): Promise<boolean> {
+  if (projectId === undefined || projectId === null || projectId === "") return true;
+  const pid = Number(projectId);
+  if (!Number.isInteger(pid) || pid <= 0) {
+    res.status(400).json({ error: "Invalid projectId parameter" });
+    return false;
+  }
+  const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, orgWideRoles);
+  const [projRow] = await db
+    .select({ id: projectsTable.id, tenantId: projectsTable.tenantId })
+    .from(projectsTable)
+    .where(eq(projectsTable.id, pid))
+    .limit(1);
+  if (!projRow) {
+    res.status(404).json({ error: `Project #${pid} not found` });
+    return false;
+  }
+  if (Number(projRow.tenantId) !== Number(tenantId)) {
+    res.status(403).json({ error: `Cross-tenant access denied for project #${pid}` });
+    return false;
+  }
+  if (isOrgWide || visibleProjectIds?.has(pid)) return true;
+  res.status(403).json({
+    error: `Access denied. Project #${pid} is not assigned to your active role.`,
+  });
+  return false;
+}
+
+router.get("/projects", async (req, res): Promise<void> => {
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const tenantId = Number(me?.tenantId) || 1;
+  const role = me?.activeRole || "viewer";
+  const canSeeBudget = CAN_VIEW_PROJECT_BUDGET.includes(role) || role.includes("project_manager");
+
   const rows = await db
     .select()
     .from(projectsTable)
+    .where(eq(projectsTable.tenantId, tenantId))
     .orderBy(desc(projectsTable.createdAt));
-  res.json(rows.map(fProj));
+
+  const users = await db.select().from(usersTable).where(eq(usersTable.tenantId, tenantId));
+  const userMap = new Map(users.map((u) => [u.id, { id: u.id, name: u.name, email: u.email, activeRole: u.activeRole, designation: u.designation }]));
+
+  const forceAssigned = req.query.assignedOnly === "true" || req.query.assignedToMe === "true";
+
+  const list = rows
+    .filter((r) => isProjectVisibleToUser(r, me, forceAssigned))
+    .map((r) => {
+      const formatted = fProj(r);
+      if (!canSeeBudget) {
+        formatted.budget = null;
+        formatted.contractValue = null;
+        formatted.approvedBudget = null;
+      }
+      const customMap = parseLeadershipAssignments(r.leadershipAssignments);
+      const isAssigned = (
+        Object.values(customMap).includes(me.id) ||
+        Number(r.projectManagerId) === me.id ||
+        Number(r.siteEngineerId) === me.id ||
+        Number(r.siteSupervisorId) === me.id ||
+        Number(r.qaEngineerId) === me.id ||
+        Number(r.storekeeperId) === me.id ||
+        Number(r.subcontractorId) === me.id ||
+        Number(r.accountantId) === me.id ||
+        Number(r.procurementOfficerId) === me.id ||
+        Number(r.salesManagerId) === me.id ||
+        Number(r.clientPmcId) === me.id ||
+        Number(r.createdById) === me.id
+      );
+      return {
+        ...formatted,
+        leadershipAssignments: customMap,
+        isAssigned,
+        projectManager: r.projectManagerId ? userMap.get(r.projectManagerId as number) || null : null,
+        siteEngineer: r.siteEngineerId ? userMap.get(r.siteEngineerId as number) || null : null,
+        siteSupervisor: r.siteSupervisorId ? userMap.get(r.siteSupervisorId as number) || null : null,
+        qaEngineer: r.qaEngineerId ? userMap.get(r.qaEngineerId as number) || null : null,
+        storekeeper: r.storekeeperId ? userMap.get(r.storekeeperId as number) || null : null,
+        subcontractor: r.subcontractorId ? userMap.get(r.subcontractorId as number) || null : null,
+        accountant: r.accountantId ? userMap.get(r.accountantId as number) || null : null,
+        procurementOfficer: r.procurementOfficerId ? userMap.get(r.procurementOfficerId as number) || null : null,
+        salesManager: r.salesManagerId ? userMap.get(r.salesManagerId as number) || null : null,
+        clientPmc: r.clientPmcId ? userMap.get(r.clientPmcId as number) || null : null,
+      };
+    });
+
+  res.json(list);
 });
 
 router.post("/projects", async (req, res): Promise<void> => {
+  const me = await resolveRequestUser(req);
+  const tenantId = Number(me?.tenantId) || 1;
+  const role = me?.activeRole || "viewer";
+  if (!["admin", "project_manager", "sales_manager"].includes(role) && !role.includes("project_manager")) {
+    res.status(403).json({ error: "Access denied. Creating projects requires admin, PM, or sales manager role." });
+    return;
+  }
   const b = req.body ?? {};
   if (!b.name) {
     res.status(400).json({ error: "name required" });
     return;
   }
-  const me = await getCurrentUser();
-  const [p] = await db
-    .insert(projectsTable)
-    .values({
+
+  const [tenantRow] = await db
+    .select({ maxProjects: tenantsTable.maxProjects, defaultPettyCashFloat: tenantsTable.defaultPettyCashFloat })
+    .from(tenantsTable)
+    .where(eq(tenantsTable.id, tenantId))
+    .limit(1);
+  const [{ cnt }] = await db
+    .select({ cnt: sql<number>`COUNT(*)` })
+    .from(projectsTable)
+    .where(eq(projectsTable.tenantId, tenantId));
+  const maxProjects = Number(tenantRow?.maxProjects ?? 50);
+  if (Number(cnt) >= maxProjects) {
+    res.status(403).json({
+      error: `Project quota reached (${cnt}/${maxProjects}). Contact platform admin to increase your limit.`,
+      code: "QUOTA_EXCEEDED",
+    });
+    return;
+  }
+
+  const parseId = (val: unknown): number | null => {
+    if (val === null || val === undefined || val === "" || val === "none" || val === 0 || val === "0") return null;
+    const num = Number(val);
+    return !isNaN(num) && num > 0 ? num : null;
+  };
+
+  const defaultFloat = toDecimalStringOrNull(b.pettyCashFloat) ?? tenantRow?.defaultPettyCashFloat ?? "50000.00";
+
+  const [p] = await insertReturning(db, projectsTable, {
+      tenantId,
       name: b.name,
-      type: b.type ?? null,
-      location: b.location ?? null,
-      clientName: b.clientName ?? null,
-      startDate: b.startDate ?? null,
-      endDate: b.endDate ?? null,
-      budget: b.budget != null ? String(b.budget) : null,
+      type: b.type || null,
+      location: b.location || null,
+      siteLat: b.siteLat !== undefined && b.siteLat !== "" ? Number(b.siteLat) : null,
+      siteLng: b.siteLng !== undefined && b.siteLng !== "" ? Number(b.siteLng) : null,
+      geofenceRadiusMeters: b.geofenceRadiusMeters ? Number(b.geofenceRadiusMeters) : 250,
+      clientName: b.clientName || null,
+      startDate: toDateOnlyOrNull(b.startDate),
+      endDate: toDateOnlyOrNull(b.endDate),
+      budget: toDecimalStringOrNull(b.budget) ?? toDecimalStringOrNull(b.approvedBudget),
+      contractValue: toDecimalStringOrNull(b.contractValue) ?? toDecimalStringOrNull(b.budget),
+      approvedBudget: toDecimalStringOrNull(b.approvedBudget) ?? toDecimalStringOrNull(b.budget),
+      pettyCashFloat: defaultFloat,
+      projectManagerId: parseId(b.projectManagerId),
+      siteEngineerId: parseId(b.siteEngineerId),
+      siteSupervisorId: parseId(b.siteSupervisorId),
+      qaEngineerId: parseId(b.qaEngineerId),
+      storekeeperId: parseId(b.storekeeperId),
+      subcontractorId: parseId(b.subcontractorId),
+      accountantId: parseId(b.accountantId),
+      procurementOfficerId: parseId(b.procurementOfficerId),
+      salesManagerId: parseId(b.salesManagerId),
+      clientPmcId: parseId(b.clientPmcId),
+      leadershipAssignments: b.leadershipAssignments
+        ? JSON.stringify(parseLeadershipAssignments(b.leadershipAssignments))
+        : null,
+      branchId: parseId(b.branchId),
       description: b.description ?? null,
       status: b.status ?? "planning",
-      progress: b.progress ?? 0,
-      teamSize: b.teamSize ?? null,
+      progress: b.progress ? Number(b.progress) : 0,
+      teamSize: b.teamSize != null && b.teamSize !== "" ? Number(b.teamSize) : null,
       createdById: me.id,
-    })
-    .returning();
+    });
   res.status(201).json(fProj(p!));
 });
 
 router.get("/projects/:id", async (req, res): Promise<void> => {
-  const id = parseInt(req.params.id as string, 10);
+  const id = requireParamId(req, res);
+  if (id === null) return;
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const tenantId = Number(me?.tenantId) || 1;
+  const role = me?.activeRole || "viewer";
+  const canSeeBudget = CAN_VIEW_PROJECT_BUDGET.includes(role) || role.includes("project_manager");
+
   const [p] = await db.select().from(projectsTable).where(eq(projectsTable.id, id));
   if (!p) {
     res.status(404).json({ error: "Not found" });
     return;
   }
+  if (Number(p.tenantId) !== tenantId) {
+    res.status(403).json({ error: `Cross-tenant access denied for project #${id}` });
+    return;
+  }
+
+  // Enforce role-based project visibility
+  if (!isProjectVisibleToUser(p, me)) {
+    res.status(403).json({
+      error: `Access denied. Project #${id} is not assigned to your active role (${role}).`,
+    });
+    return;
+  }
+
   const tasks = await db
     .select({ t: tasksTable, n: usersTable.name })
     .from(tasksTable)
     .leftJoin(usersTable, eq(usersTable.id, tasksTable.assignedToId))
     .where(eq(tasksTable.projectId, id))
     .orderBy(asc(tasksTable.id));
-  const budgetItems = await db
-    .select()
-    .from(budgetItemsTable)
-    .where(eq(budgetItemsTable.projectId, id));
+  const budgetItems = canSeeBudget
+    ? await db
+      .select()
+      .from(budgetItemsTable)
+      .where(eq(budgetItemsTable.projectId, id))
+    : [];
+  const raBills = canSeeBudget
+    ? await db
+      .select()
+      .from(raBillsTable)
+      .where(eq(raBillsTable.projectId, id))
+      .orderBy(desc(raBillsTable.id))
+    : [];
   const stakeholders = await db
     .select()
     .from(stakeholdersTable)
     .where(eq(stakeholdersTable.projectId, id));
+
+  const users = await db.select().from(usersTable).where(eq(usersTable.tenantId, tenantId));
+  const userMap = new Map(users.map((u) => [u.id, { id: u.id, name: u.name, email: u.email, activeRole: u.activeRole, designation: u.designation }]));
+
+  const formattedProj = fProj(p);
+  if (!canSeeBudget) {
+    formattedProj.budget = null;
+    formattedProj.contractValue = null;
+    formattedProj.approvedBudget = null;
+  }
+
+  const customMap = parseLeadershipAssignments(p.leadershipAssignments);
+  const leadershipTeam: Record<string, any> = {};
+  for (const [roleKey, uid] of Object.entries(customMap)) {
+    leadershipTeam[roleKey] = userMap.get(uid) || null;
+  }
+
   res.json({
-    ...fProj(p),
+    ...formattedProj,
+    leadershipAssignments: customMap,
+    leadershipTeam,
+    projectManager: p.projectManagerId ? userMap.get(p.projectManagerId) || null : null,
+    siteEngineer: p.siteEngineerId ? userMap.get(p.siteEngineerId) || null : null,
+    siteSupervisor: p.siteSupervisorId ? userMap.get(p.siteSupervisorId) || null : null,
+    qaEngineer: p.qaEngineerId ? userMap.get(p.qaEngineerId) || null : null,
+    storekeeper: p.storekeeperId ? userMap.get(p.storekeeperId) || null : null,
+    subcontractor: p.subcontractorId ? userMap.get(p.subcontractorId) || null : null,
+    accountant: p.accountantId ? userMap.get(p.accountantId) || null : null,
+    procurementOfficer: p.procurementOfficerId ? userMap.get(p.procurementOfficerId) || null : null,
+    salesManager: p.salesManagerId ? userMap.get(p.salesManagerId) || null : null,
+    clientPmc: p.clientPmcId ? userMap.get(p.clientPmcId) || null : null,
     tasks: tasks.map((r) => ({ ...r.t, assignedToName: r.n })),
     budgetItems: budgetItems.map(fBudget),
+    raBills: raBills.map(fRa),
     stakeholders,
   });
 });
 
 router.get("/projects/:id/stats", async (req, res): Promise<void> => {
-  const id = parseInt(req.params.id as string, 10);
+  const id = requireParamId(req, res);
+  if (id === null) return;
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const role = me?.activeRole || "viewer";
+  const canSeeBudget = CAN_VIEW_PROJECT_BUDGET.includes(role) || role.includes("project_manager");
+
   const [p] = await db.select().from(projectsTable).where(eq(projectsTable.id, id));
   if (!p) {
     res.status(404).json({ error: "Not found" });
     return;
   }
+
+  // Enforce role-based project visibility
+  if (!isProjectVisibleToUser(p, me)) {
+    res.status(403).json({
+      error: `Access denied. Project #${id} is not assigned to your active role (${role}).`,
+    });
+    return;
+  }
+
   const tasks = await db.select().from(tasksTable).where(eq(tasksTable.projectId, id));
-  const budgetItems = await db.select().from(budgetItemsTable).where(eq(budgetItemsTable.projectId, id));
+  const budgetItems = canSeeBudget
+    ? await db.select().from(budgetItemsTable).where(eq(budgetItemsTable.projectId, id))
+    : [];
   const punchItems = await db.select().from(punchListItemsTable).where(eq(punchListItemsTable.projectId, id));
 
   const totalBudgeted = budgetItems.reduce((sum, b) => sum + Number(b.budgeted || 0), 0);
@@ -104,7 +385,7 @@ router.get("/projects/:id/stats", async (req, res): Promise<void> => {
   res.json({
     projectId: id,
     projectName: p.name,
-    projectBudget: Number(p.budget || 0),
+    projectBudget: canSeeBudget ? Number(p.budget || 0) : 0,
     totalBudgeted,
     totalActual,
     totalCommitted,
@@ -118,8 +399,51 @@ router.get("/projects/:id/stats", async (req, res): Promise<void> => {
 
 router.patch("/projects/:id", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) {
+    res.status(400).json({ error: "Invalid project id" });
+    return;
+  }
+  const me = await resolveRequestUser(req);
+  const role = me?.activeRole || "viewer";
+
+  const [existing] = await db.select().from(projectsTable).where(eq(projectsTable.id, id));
+  if (!existing) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
+  if (Number(existing.tenantId) !== Number(me.tenantId || 1)) {
+    res.status(403).json({ error: `Cross-tenant access denied for project #${id}` });
+    return;
+  }
+
+  const isAdmin = role === "admin" || (me.roles && me.roles.includes("admin"));
+  const isCreator = Number(existing.createdById) === me.id;
+  const isAssignedPM =
+    (role === "project_manager" || role.includes("project_manager")) &&
+    Number(existing.projectManagerId) === me.id;
+  const customMap = parseLeadershipAssignments(existing.leadershipAssignments);
+  const isAssignedCustomRole = customMap[role] === me.id;
+  const isAssignedTeamMember =
+    role !== "viewer" &&
+    role !== "subcontractor" &&
+    isProjectVisibleToUser(existing, me, true);
+
+  if (!isAdmin && !isCreator && !isAssignedPM && !isAssignedCustomRole && !isAssignedTeamMember) {
+    res.status(403).json({
+      error: "Access denied. Only an Administrator, project creator, or assigned project team member can update project governance.",
+    });
+    return;
+  }
+
   const b = req.body ?? {};
   const update: Record<string, unknown> = {};
+
+  const parseId = (val: unknown): number | null => {
+    if (val === null || val === undefined || val === "" || val === "none" || val === 0 || val === "0") return null;
+    const num = Number(val);
+    return !isNaN(num) && num > 0 ? num : null;
+  };
+
   for (const k of [
     "name",
     "type",
@@ -132,15 +456,104 @@ router.patch("/projects/:id", async (req, res): Promise<void> => {
     "progress",
     "teamSize",
   ]) {
-    if (b[k] !== undefined) update[k] = b[k];
+    if (b[k] !== undefined) {
+      if (k === "teamSize") {
+        update[k] = b[k] === null || b[k] === "" ? null : Number(b[k]);
+      } else if (k === "progress") {
+        update[k] = b[k] === null || b[k] === "" ? 0 : Number(b[k]);
+      } else if (k === "startDate" || k === "endDate") {
+        update[k] = toDateOnlyOrNull(b[k]);
+      } else {
+        update[k] = b[k] === null ? null : b[k];
+      }
+    }
   }
+
+  for (const k of [
+    "projectManagerId",
+    "siteEngineerId",
+    "siteSupervisorId",
+    "qaEngineerId",
+    "storekeeperId",
+    "subcontractorId",
+    "accountantId",
+    "procurementOfficerId",
+    "salesManagerId",
+    "clientPmcId",
+    "branchId",
+  ]) {
+    if (b[k] !== undefined) {
+      update[k] = parseId(b[k]);
+    }
+  }
+  if (b.leadershipAssignments !== undefined) {
+    update.leadershipAssignments = JSON.stringify(parseLeadershipAssignments(b.leadershipAssignments));
+  }
+
+  const canEditCommercials = isAdmin || isAssignedPM || role === "accountant" || isCreator;
+  if (
+    !canEditCommercials &&
+    (b.budget !== undefined ||
+      b.contractValue !== undefined ||
+      b.approvedBudget !== undefined ||
+      b.pettyCashFloat !== undefined ||
+      b.projectManagerId !== undefined ||
+      b.accountantId !== undefined)
+  ) {
+    res.status(403).json({
+      error: "Access denied. Only Admins, Project Managers, or Accountants can edit project commercials or financial leadership.",
+    });
+    return;
+  }
+
+  // Quality Hold-Point Gate before advancing turnkey stage
+  const STAGE_ORDER = ["planning", "execution", "qc", "handover", "completed"];
+  if (b.status !== undefined && b.status !== existing.status) {
+    const curIdx = STAGE_ORDER.indexOf(String(existing.status || "").toLowerCase());
+    const nextIdx = STAGE_ORDER.indexOf(String(b.status).toLowerCase());
+    if (nextIdx > curIdx && curIdx >= 0 && !(isAdmin && b.forceAdvance === true)) {
+      const holdPoints = await db
+        .select()
+        .from(qualityChecklistsTable)
+        .where(
+          and(
+            eq(qualityChecklistsTable.projectId, id),
+            eq(qualityChecklistsTable.stage, String(existing.status).toLowerCase()),
+            eq(qualityChecklistsTable.isHoldPoint, true),
+          ),
+        );
+      const blocking = holdPoints.filter((h) => h.status !== "passed" && h.status !== "waived");
+      if (blocking.length > 0) {
+        res.status(409).json({
+          error: `Stage advance blocked: ${blocking.length} unresolved Quality Hold Point(s) in '${existing.status}' stage.`,
+          blockingHoldPoints: blocking,
+        });
+        return;
+      }
+    }
+  }
+
   if (b.budget !== undefined)
-    update.budget = b.budget == null ? null : String(b.budget);
-  const [p] = await db
-    .update(projectsTable)
-    .set(update)
-    .where(eq(projectsTable.id, id))
-    .returning();
+    update.budget = b.budget == null || b.budget === "" ? null : String(b.budget);
+  if (b.contractValue !== undefined)
+    update.contractValue = b.contractValue == null || b.contractValue === "" ? null : String(b.contractValue);
+  if (b.approvedBudget !== undefined)
+    update.approvedBudget = b.approvedBudget == null || b.approvedBudget === "" ? null : String(b.approvedBudget);
+  if (b.pettyCashFloat !== undefined)
+    update.pettyCashFloat = b.pettyCashFloat == null || b.pettyCashFloat === "" ? null : String(b.pettyCashFloat);
+  if (b.siteLat !== undefined)
+    update.siteLat = b.siteLat == null || b.siteLat === "" ? null : Number(b.siteLat);
+  if (b.siteLng !== undefined)
+    update.siteLng = b.siteLng == null || b.siteLng === "" ? null : Number(b.siteLng);
+  if (b.geofenceRadiusMeters !== undefined && b.geofenceRadiusMeters !== "")
+    update.geofenceRadiusMeters = Number(b.geofenceRadiusMeters) || 250;
+
+  if (Object.keys(update).length === 0) {
+    res.json(fProj(existing));
+    return;
+  }
+
+  const [p] = await updateReturning(db, projectsTable, eq(projectsTable.id, id), update);
   if (!p) {
     res.status(404).json({ error: "Not found" });
     return;
@@ -150,54 +563,163 @@ router.patch("/projects/:id", async (req, res): Promise<void> => {
 
 router.delete("/projects/:id", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
-  await db.delete(projectsTable).where(eq(projectsTable.id, id));
+  if (Number.isNaN(id) || id <= 0) {
+    res.status(400).json({ error: "Invalid project id" });
+    return;
+  }
+  const me = await resolveRequestUser(req);
+  const role = me?.activeRole || "viewer";
+
+  if (role !== "admin" && !(me.roles && me.roles.includes("admin"))) {
+    res.status(403).json({ error: "Only administrators can delete projects." });
+    return;
+  }
+  const [existing] = await db.select().from(projectsTable).where(eq(projectsTable.id, id)).limit(1);
+  if (!existing) {
+    res.sendStatus(204);
+    return;
+  }
+  if (Number(existing.tenantId) !== Number(me.tenantId || 1)) {
+    res.status(403).json({ error: `Cross-tenant access denied for project #${id}` });
+    return;
+  }
+
+  await db.transaction(async (tx) => {
+    const projectTables = [
+      tasksTable,
+      budgetItemsTable,
+      raBillsTable,
+      stakeholdersTable,
+      punchListItemsTable,
+      qualityChecklistsTable,
+      invoicesTable,
+      vendorInvoicesTable,
+      expensesTable,
+      financialInstrumentsTable,
+      materialsTable,
+      materialRequestsTable,
+      rfqsTable,
+      purchaseOrdersTable,
+      communicationsTable,
+      meetingsTable,
+      documentsTable,
+      variationOrdersTable,
+      measurementBooksTable,
+      cpmScheduleTasksTable,
+      projectRiskAssessmentsTable,
+      boqTakeoffsTable,
+      retentionRecordsTable,
+      subcontractorWorkOrdersTable,
+      clientRfisTable,
+      clientDlpDefectsTable,
+      clientMaterialApprovalsTable,
+      clientHandoverItemsTable,
+      nonConformanceReportsTable,
+      safetyBriefingsTable,
+      workerAttendanceTable,
+      equipmentUsageLogsTable,
+    ];
+    for (const tbl of projectTables) {
+      await tx.delete(tbl).where(eq((tbl as any).projectId, id));
+    }
+    await tx.update(equipmentTable).set({ projectId: null }).where(eq(equipmentTable.projectId, id));
+    await tx.delete(projectsTable).where(eq(projectsTable.id, id));
+  });
   res.sendStatus(204);
 });
 
 router.get("/tasks", async (req, res): Promise<void> => {
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const isAdmin = (me?.activeRole || "viewer") === "admin";
   const projectId = req.query.projectId
     ? parseInt(req.query.projectId as string, 10)
     : null;
+
+  if (projectId) {
+    const [proj] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
+    if (proj && !isProjectVisibleToUser(proj, me, !isAdmin)) {
+      res.json([]);
+      return;
+    }
+  }
+
   const baseQuery = db
-    .select({ t: tasksTable, n: usersTable.name, p: projectsTable.name })
+    .select({ t: tasksTable, n: usersTable.name, p: projectsTable.name, proj: projectsTable })
     .from(tasksTable)
     .leftJoin(usersTable, eq(usersTable.id, tasksTable.assignedToId))
     .leftJoin(projectsTable, eq(projectsTable.id, tasksTable.projectId));
+  const tenantId = Number(me?.tenantId) || 1;
   const rows = projectId
-    ? await baseQuery.where(eq(tasksTable.projectId, projectId)).orderBy(desc(tasksTable.createdAt))
-    : await baseQuery.orderBy(desc(tasksTable.createdAt));
-  res.json(rows.map((r) => ({ ...r.t, assignedToName: r.n, projectName: r.p })));
+    ? await baseQuery
+        .where(and(eq(tasksTable.tenantId, tenantId), eq(tasksTable.projectId, projectId)))
+        .orderBy(desc(tasksTable.createdAt))
+    : await baseQuery.where(eq(tasksTable.tenantId, tenantId)).orderBy(desc(tasksTable.createdAt));
+
+  const accessibleRows = rows.filter((r) => {
+    if (!r.proj) return isAdmin;
+    return isProjectVisibleToUser(r.proj, me, !isAdmin);
+  });
+
+  res.json(accessibleRows.map((r) => ({ ...r.t, assignedToName: r.n, projectName: r.p })));
 });
 
-router.post("/tasks", async (req, res): Promise<void> => {
+router.post(
+  "/tasks",
+  requireRole(["admin", "project_manager", "engineer", "qa_engineer", "supervisor"]),
+  async (req, res): Promise<void> => {
   const b = req.body ?? {};
   if (!b.projectId || !b.title) {
     res.status(400).json({ error: "projectId and title required" });
     return;
   }
-  const me = await getCurrentUser();
-  const [t] = await db
-    .insert(tasksTable)
-    .values({
-      projectId: b.projectId,
+  if (!(await ensureProjectAccess(req, res, b.projectId))) return;
+  const me = await resolveRequestUser(req);
+  const [t] = await insertReturning(db, tasksTable, {
+      tenantId: Number(me.tenantId) || 1,
+      projectId: Number(b.projectId),
       title: b.title,
       description: b.description ?? null,
-      assignedToId: b.assignedToId ?? null,
-      startDate: b.startDate ?? null,
-      endDate: b.endDate ?? null,
+      assignedToId: b.assignedToId ? Number(b.assignedToId) : null,
+      startDate: toDateOnlyOrNull(b.startDate),
+      endDate: toDateOnlyOrNull(b.endDate),
       priority: b.priority ?? "medium",
       status: b.status ?? "todo",
       progress: b.progress ?? 0,
       parentTaskId: b.parentTaskId ?? null,
       createdById: me.id,
-    })
-    .returning();
+    });
+  await recomputeProjectProgress(t!.projectId);
+  await emitWorkflowEvent({
+    type: "task_updated",
+    projectId: t!.projectId,
+    actorId: me.id,
+    targetUserIds: [t!.assignedToId],
+    entityType: "task",
+    entityId: t!.id,
+    title: `Task Assigned: ${t!.title}`,
+    message: `${t!.title} (${t!.priority} priority) created.`,
+    link: `/tasks`,
+    auditActivity: `Created task '${t!.title}' on project #${t!.projectId}`,
+    payload: { taskId: t!.id, status: t!.status, progress: t!.progress },
+  });
   res.status(201).json(t);
 });
 
-router.patch("/tasks/:id", async (req, res): Promise<void> => {
+router.patch(
+  "/tasks/:id",
+  requireRole(["admin", "project_manager", "engineer", "qa_engineer", "supervisor"]),
+  async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid task id" }); return; }
+  const [existing] = await db.select().from(tasksTable).where(eq(tasksTable.id, id)).limit(1);
+  if (!existing) { res.status(404).json({ error: "Not found" }); return; }
+  if (!(await ensureProjectAccess(req, res, existing.projectId))) return;
+
+  const me = await resolveRequestUser(req);
   const b = req.body ?? {};
+  if (b.projectId !== undefined && Number(b.projectId) !== Number(existing.projectId)) {
+    if (!(await ensureProjectAccess(req, res, b.projectId))) return;
+  }
   const update: Record<string, unknown> = {};
   for (const k of [
     "projectId",
@@ -211,55 +733,106 @@ router.patch("/tasks/:id", async (req, res): Promise<void> => {
     "progress",
     "parentTaskId",
   ]) {
-    if (b[k] !== undefined) update[k] = b[k];
+    if (b[k] !== undefined) {
+      if (k === "startDate" || k === "endDate") {
+        update[k] = toDateOnlyOrNull(b[k]);
+      } else {
+        update[k] = b[k];
+      }
+    }
   }
-  const [t] = await db
-    .update(tasksTable)
-    .set(update)
-    .where(eq(tasksTable.id, id))
-    .returning();
-  if (!t) {
-    res.status(404).json({ error: "Not found" });
+  const measuredQtyNum = b.measuredQty !== undefined && b.measuredQty !== "" ? Number(b.measuredQty) : null;
+  if (measuredQtyNum !== null && Number.isFinite(measuredQtyNum) && measuredQtyNum > 0) {
+    const baseDesc = String((update.description ?? existing.description ?? "") || "").replace(/\n?\[Measured Qty:\s*[^\]]+\]/g, "").trim();
+    update.description = baseDesc ? `${baseDesc}\n[Measured Qty: ${measuredQtyNum}]` : `[Measured Qty: ${measuredQtyNum}]`;
+  }
+  if (Object.keys(update).length === 0) {
+    res.json(existing);
     return;
   }
+  const [t] = await updateReturning(db, tasksTable, eq(tasksTable.id, id), update);
+  await recomputeProjectProgress(t!.projectId);
+  await emitWorkflowEvent({
+    type: "task_updated",
+    projectId: t!.projectId,
+    actorId: me.id,
+    targetRoles: t!.status === "completed" ? ["project_manager"] : [],
+    targetUserIds: [t!.assignedToId !== existing.assignedToId ? t!.assignedToId : null],
+    entityType: "task",
+    entityId: t!.id,
+    title: t!.status === "completed" ? `Task Completed: ${t!.title}` : undefined,
+    message: t!.status === "completed" ? `${me.name} completed task "${t!.title}".` : undefined,
+    link: `/tasks`,
+    auditActivity: `Updated task '${t!.title}' -> ${t!.status} (${t!.progress}%)`,
+    payload: { taskId: t!.id, status: t!.status, progress: t!.progress },
+  });
   res.json(t);
 });
 
-router.delete("/tasks/:id", async (req, res): Promise<void> => {
+router.delete(
+  "/tasks/:id",
+  requireRole(["admin", "project_manager", "engineer"]),
+  async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid task id" }); return; }
+  const [existing] = await db.select().from(tasksTable).where(eq(tasksTable.id, id)).limit(1);
+  if (!existing) { res.sendStatus(204); return; }
+  if (!(await ensureProjectAccess(req, res, existing.projectId))) return;
   await db.delete(tasksTable).where(eq(tasksTable.id, id));
+  await recomputeProjectProgress(existing.projectId);
   res.sendStatus(204);
 });
 
 // Punch List Items
 router.get("/punch-list-items", async (req, res): Promise<void> => {
+  const me = await resolveRequestUser(req);
+  const isAdmin = me?.activeRole === "admin";
   const projectId = req.query.projectId
     ? parseInt(req.query.projectId as string, 10)
     : null;
+
+  const tenantId = Number(me?.tenantId) || 1;
+  if (projectId) {
+    const [proj] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
+    if (proj && !isProjectVisibleToUser(proj, me)) {
+      res.json([]);
+      return;
+    }
+  }
+
   const baseQuery = db
-    .select({ p: punchListItemsTable, pn: projectsTable.name, un: usersTable.name })
+    .select({ p: punchListItemsTable, pn: projectsTable.name, un: usersTable.name, proj: projectsTable })
     .from(punchListItemsTable)
     .leftJoin(projectsTable, eq(projectsTable.id, punchListItemsTable.projectId))
     .leftJoin(usersTable, eq(usersTable.id, punchListItemsTable.assignedToId));
   const rows = projectId
     ? await baseQuery
-        .where(eq(punchListItemsTable.projectId, projectId))
-        .orderBy(desc(punchListItemsTable.createdAt))
-    : await baseQuery.orderBy(desc(punchListItemsTable.createdAt));
-  res.json(rows.map((r) => ({ ...r.p, projectName: r.pn, assignedToName: r.un })));
+      .where(and(eq(punchListItemsTable.tenantId, tenantId), eq(punchListItemsTable.projectId, projectId)))
+      .orderBy(desc(punchListItemsTable.createdAt))
+    : await baseQuery.where(eq(punchListItemsTable.tenantId, tenantId)).orderBy(desc(punchListItemsTable.createdAt));
+
+  const accessibleRows = rows.filter((r) => {
+    if (!r.proj) return isAdmin;
+    return isProjectVisibleToUser(r.proj, me);
+  });
+
+  res.json(accessibleRows.map((r) => ({ ...r.p, projectName: r.pn, assignedToName: r.un })));
 });
 
-router.post("/punch-list-items", async (req, res): Promise<void> => {
+router.post(
+  "/punch-list-items",
+  requireRole(["admin", "project_manager", "engineer", "qa_engineer", "supervisor", "viewer"]),
+  async (req, res): Promise<void> => {
   const b = req.body ?? {};
   if (!b.projectId || !b.title) {
     res.status(400).json({ error: "projectId and title required" });
     return;
   }
-  const me = await getCurrentUser();
-  const [item] = await db
-    .insert(punchListItemsTable)
-    .values({
-      projectId: b.projectId,
+  if (!(await ensureProjectAccess(req, res, b.projectId))) return;
+  const me = await resolveRequestUser(req);
+  const [item] = await insertReturning(db, punchListItemsTable, {
+      tenantId: Number(me.tenantId) || 1,
+      projectId: Number(b.projectId),
       title: b.title,
       description: b.description ?? null,
       category: b.category ?? "general",
@@ -268,35 +841,75 @@ router.post("/punch-list-items", async (req, res): Promise<void> => {
       assignedToId: b.assignedToId ?? null,
       dueDate: b.dueDate ?? null,
       createdById: me.id,
-    })
-    .returning();
+    });
   const [row] = await db
     .select({ p: punchListItemsTable, pn: projectsTable.name, un: usersTable.name })
     .from(punchListItemsTable)
     .leftJoin(projectsTable, eq(projectsTable.id, punchListItemsTable.projectId))
     .leftJoin(usersTable, eq(usersTable.id, punchListItemsTable.assignedToId))
     .where(eq(punchListItemsTable.id, item!.id));
+  const defectTerm = (me as any)?.terminology?.defectLabel || "Issue";
+  const siteTerm = (me as any)?.terminology?.siteLabel || "Field";
+  await emitWorkflowEvent({
+    type: "punch_item_updated",
+    projectId: item!.projectId,
+    actorId: me.id,
+    targetRoles: ["engineer", "qa_engineer", "project_manager"],
+    targetUserIds: [item!.assignedToId],
+    entityType: "punch_item",
+    entityId: item!.id,
+    title: `New ${siteTerm} ${defectTerm} Logged: ${item!.title}`,
+    message: `${item!.title} (${item!.priority}) raised by ${me.name}.`,
+    link: `/projects/${item!.projectId}?tab=punchlist`,
+    auditActivity: `Logged ${defectTerm.toLowerCase()} '${item!.title}' on project #${item!.projectId}`,
+    payload: { id: item!.id, status: "open" },
+  });
   res.status(201).json({ ...row!.p, projectName: row!.pn, assignedToName: row!.un });
 });
 
-router.patch("/punch-list-items/:id", async (req, res): Promise<void> => {
+router.patch(
+  "/punch-list-items/:id",
+  requireRole(["admin", "project_manager", "engineer", "qa_engineer", "supervisor"]),
+  async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid punch list item id" }); return; }
+  const [existing] = await db.select().from(punchListItemsTable).where(eq(punchListItemsTable.id, id)).limit(1);
+  if (!existing) { res.status(404).json({ error: "Not found" }); return; }
+  if (!(await ensureProjectAccess(req, res, existing.projectId))) return;
+
+  const me = await resolveRequestUser(req);
   const b = req.body ?? {};
+  if (b.projectId !== undefined && Number(b.projectId) !== Number(existing.projectId)) {
+    if (!(await ensureProjectAccess(req, res, b.projectId))) return;
+  }
   const update: Record<string, unknown> = {};
   for (const k of ["title", "description", "category", "priority", "status", "assignedToId", "dueDate"]) {
     if (b[k] !== undefined) update[k] = b[k];
   }
   if (b.status === "resolved" || b.status === "closed") {
-    const me = await getCurrentUser();
     update.resolvedAt = new Date();
     update.resolvedById = me.id;
   }
-  const [item] = await db
-    .update(punchListItemsTable)
-    .set(update)
-    .where(eq(punchListItemsTable.id, id))
-    .returning();
-  if (!item) { res.status(404).json({ error: "Not found" }); return; }
+  if (Object.keys(update).length > 0) {
+    await db
+      .update(punchListItemsTable)
+      .set(update)
+      .where(eq(punchListItemsTable.id, id));
+    await emitWorkflowEvent({
+      type: "punch_item_updated",
+      projectId: existing.projectId,
+      actorId: me.id,
+      targetRoles: b.status === "resolved" ? ["qa_engineer", "project_manager"] : [],
+      targetUserIds: [existing.createdById],
+      entityType: "punch_item",
+      entityId: existing.id,
+      title: b.status === "resolved" || b.status === "closed" ? `Snag ${b.status}: ${existing.title}` : undefined,
+      message: b.status === "resolved" || b.status === "closed" ? `${existing.title} marked ${b.status} by ${me.name}.` : undefined,
+      link: `/projects/${existing.projectId}?tab=punchlist`,
+      auditActivity: `Updated snag #${existing.id} -> ${b.status || existing.status}`,
+      payload: { id: existing.id, status: b.status || existing.status },
+    });
+  }
   const [row] = await db
     .select({ p: punchListItemsTable, pn: projectsTable.name, un: usersTable.name })
     .from(punchListItemsTable)
@@ -306,14 +919,29 @@ router.patch("/punch-list-items/:id", async (req, res): Promise<void> => {
   res.json({ ...row!.p, projectName: row!.pn, assignedToName: row!.un });
 });
 
-router.delete("/punch-list-items/:id", async (req, res): Promise<void> => {
+router.delete(
+  "/punch-list-items/:id",
+  requireRole(["admin", "project_manager", "qa_engineer"]),
+  async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid punch list item id" }); return; }
+  const [existing] = await db.select().from(punchListItemsTable).where(eq(punchListItemsTable.id, id)).limit(1);
+  if (!existing) { res.sendStatus(204); return; }
+  if (!(await ensureProjectAccess(req, res, existing.projectId))) return;
   await db.delete(punchListItemsTable).where(eq(punchListItemsTable.id, id));
   res.sendStatus(204);
 });
 
 router.get("/projects/:projectId/budget", async (req, res): Promise<void> => {
+  const me = await resolveRequestUser(req);
+  const role = me?.activeRole || "viewer";
+  if (!CAN_VIEW_PROJECT_BUDGET.includes(role) && !role.includes("project_manager")) {
+    res.json([]);
+    return;
+  }
   const pid = parseInt(req.params.projectId as string, 10);
+  if (Number.isNaN(pid) || pid <= 0) { res.status(400).json({ error: "Invalid projectId" }); return; }
+  if (!(await ensureProjectAccess(req, res, pid))) return;
   const rows = await db
     .select()
     .from(budgetItemsTable)
@@ -322,32 +950,60 @@ router.get("/projects/:projectId/budget", async (req, res): Promise<void> => {
 });
 
 router.post("/projects/:projectId/budget", async (req, res): Promise<void> => {
+  const me = await resolveRequestUser(req);
+  const role = me?.activeRole || "viewer";
+  if (!CAN_VIEW_PROJECT_BUDGET.includes(role) && !role.includes("project_manager")) {
+    res.status(403).json({ error: "Access denied. Only budget-authorized roles can create budget items." });
+    return;
+  }
   const pid = parseInt(req.params.projectId as string, 10);
+  if (Number.isNaN(pid) || pid <= 0) { res.status(400).json({ error: "Invalid projectId" }); return; }
+  if (!(await ensureProjectAccess(req, res, pid))) return;
+
   const b = req.body ?? {};
   const costCode = (b.costCode || b.code || b.category || `CST-${Date.now().toString().slice(-4)}`).trim();
   const description = (b.description || b.name || b.category || "Project Budget Item").trim();
-  const [item] = await db
-    .insert(budgetItemsTable)
-    .values({
+  const [item] = await insertReturning(db, budgetItemsTable, {
+      tenantId: Number(me.tenantId) || 1,
       projectId: pid,
       costCode,
       description,
       budgeted: String(b.budgeted ?? b.allocatedAmount ?? b.amount ?? 0),
       actual: String(b.actual ?? 0),
       committed: String(b.committed ?? 0),
-    })
-    .returning();
+    });
   res.status(201).json(fBudget(item!));
 });
 
 router.delete("/budget-items/:id", async (req, res): Promise<void> => {
+  const me = await resolveRequestUser(req);
+  const role = me?.activeRole || "viewer";
+  if (!CAN_VIEW_PROJECT_BUDGET.includes(role) && !role.includes("project_manager")) {
+    res.status(403).json({ error: "Access denied. Only budget-authorized roles can delete budget items." });
+    return;
+  }
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid budget item id" }); return; }
+  const [existing] = await db.select().from(budgetItemsTable).where(eq(budgetItemsTable.id, id)).limit(1);
+  if (!existing) { res.sendStatus(204); return; }
+  if (!(await ensureProjectAccess(req, res, existing.projectId))) return;
   await db.delete(budgetItemsTable).where(eq(budgetItemsTable.id, id));
   res.sendStatus(204);
 });
 
 router.patch("/budget-items/:id", async (req, res): Promise<void> => {
+  const me = await resolveRequestUser(req);
+  const role = me?.activeRole || "viewer";
+  if (!CAN_VIEW_PROJECT_BUDGET.includes(role) && !role.includes("project_manager")) {
+    res.status(403).json({ error: "Access denied. Only budget-authorized roles can update budget items." });
+    return;
+  }
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid budget item id" }); return; }
+  const [existing] = await db.select().from(budgetItemsTable).where(eq(budgetItemsTable.id, id)).limit(1);
+  if (!existing) { res.status(404).json({ error: "Not found" }); return; }
+  if (!(await ensureProjectAccess(req, res, existing.projectId))) return;
+
   const b = req.body ?? {};
   const update: Record<string, unknown> = {};
   if (b.costCode !== undefined) update.costCode = b.costCode;
@@ -355,52 +1011,67 @@ router.patch("/budget-items/:id", async (req, res): Promise<void> => {
   if (b.budgeted !== undefined) update.budgeted = String(b.budgeted);
   if (b.actual !== undefined) update.actual = String(b.actual);
   if (b.committed !== undefined) update.committed = String(b.committed);
-  const [item] = await db
-    .update(budgetItemsTable)
-    .set(update)
-    .where(eq(budgetItemsTable.id, id))
-    .returning();
-  if (!item) {
-    res.status(404).json({ error: "Not found" });
+  if (Object.keys(update).length === 0) {
+    res.json(fBudget(existing));
     return;
   }
-  res.json(fBudget(item));
+  const [item] = await updateReturning(db, budgetItemsTable, eq(budgetItemsTable.id, id), update);
+  res.json(fBudget(item!));
 });
 
 router.get("/stakeholders", async (req, res): Promise<void> => {
+  const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin"]);
   const projectId = req.query.projectId
     ? parseInt(req.query.projectId as string, 10)
     : null;
+  if (projectId && !isOrgWide && !visibleProjectIds?.has(projectId)) {
+    res.json([]);
+    return;
+  }
   const baseQuery = db
     .select({ s: stakeholdersTable, p: projectsTable.name })
     .from(stakeholdersTable)
     .leftJoin(projectsTable, eq(projectsTable.id, stakeholdersTable.projectId));
   const rows = projectId
-    ? await baseQuery.where(eq(stakeholdersTable.projectId, projectId))
-    : await baseQuery;
-  res.json(rows.map((r) => ({ ...r.s, projectName: r.p })));
+    ? await baseQuery.where(and(eq(stakeholdersTable.tenantId, tenantId), eq(stakeholdersTable.projectId, projectId)))
+    : await baseQuery.where(eq(stakeholdersTable.tenantId, tenantId));
+  const filtered = isOrgWide
+    ? rows
+    : rows.filter((r) => visibleProjectIds?.has(Number(r.s.projectId)));
+  res.json(filtered.map((r) => ({ ...r.s, projectName: r.p })));
 });
 
-router.delete("/stakeholders/:id", async (req, res): Promise<void> => {
+router.delete(
+  "/stakeholders/:id",
+  requireRole(["admin", "project_manager", "sales_manager"]),
+  async (req, res): Promise<void> => {
   const id = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(id) || id <= 0) { res.status(400).json({ error: "Invalid stakeholder id" }); return; }
+  const [existing] = await db.select().from(stakeholdersTable).where(eq(stakeholdersTable.id, id)).limit(1);
+  if (!existing) { res.sendStatus(204); return; }
+  if (!(await ensureProjectAccess(req, res, existing.projectId))) return;
   await db.delete(stakeholdersTable).where(eq(stakeholdersTable.id, id));
   res.sendStatus(204);
 });
 
-router.post("/stakeholders", async (req, res): Promise<void> => {
+router.post(
+  "/stakeholders",
+  requireRole(["admin", "project_manager", "sales_manager"]),
+  async (req, res): Promise<void> => {
   const b = req.body ?? {};
-  const [s] = await db
-    .insert(stakeholdersTable)
-    .values({
-      projectId: b.projectId,
+  if (!b.projectId || !b.name) { res.status(400).json({ error: "projectId and name required" }); return; }
+  if (!(await ensureProjectAccess(req, res, b.projectId))) return;
+  const me = await resolveRequestUser(req);
+  const [s] = await insertReturning(db, stakeholdersTable, {
+      tenantId: Number(me.tenantId) || 1,
+      projectId: Number(b.projectId),
       name: b.name,
       email: b.email ?? null,
       phone: b.phone ?? null,
       organization: b.organization ?? null,
       role: b.role ?? null,
       accessLevel: b.accessLevel ?? "read",
-    })
-    .returning();
+    });
   res.status(201).json(s);
 });
 

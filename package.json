@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node scripts/run-all.mjs",
     "build": "pnpm run typecheck && pnpm -r --if-present run build",
+    "start": "cross-env NODE_ENV=production node --enable-source-maps artifacts/api-server/dist/index.mjs",
     "typecheck:libs": "tsc --build",
     "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./scripts\" --if-present run typecheck",
     "db:mysql:setup": "node scripts/setup-mysql.mjs",
@@ -20,7 +21,6 @@
   "dependencies": {
     "dotenv": "^17.4.2",
     "mysql2": "^3.24.6",
-    "pg": "^8.20.0",
     "rollup": "4.59.0"
   }
 }

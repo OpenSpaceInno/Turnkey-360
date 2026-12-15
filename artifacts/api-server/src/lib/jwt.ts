@@ -1,6 +1,14 @@
 import crypto from "node:crypto";
 
-const JWT_SECRET = process.env.JWT_SECRET || "kanak-turnkey-production-secret-key-360-turnkeyerp";
+const JWT_SECRET =
+  process.env.JWT_SECRET ||
+  (process.env.NODE_ENV === "production"
+    ? crypto.randomBytes(32).toString("hex")
+    : "kanak-turnkey-dev-secret-key");
+
+if (process.env.NODE_ENV === "production" && !process.env.JWT_SECRET) {
+  console.warn("[SECURITY] JWT_SECRET env var is not set in production; using ephemeral per-boot secret.");
+}
 
 export interface JwtPayload {
   sub: number;
@@ -8,6 +16,9 @@ export interface JwtPayload {
   name: string;
   roles: string[];
   activeRole: string;
+  tenantId?: number;
+  scope?: "platform" | "tenant";
+  previewTenant?: boolean;
   iat?: number;
   exp?: number;
   [key: string]: unknown;

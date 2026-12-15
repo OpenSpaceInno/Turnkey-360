@@ -1,10 +1,13 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
+import fs from "node:fs";
+import path from "path";
 import cors, { type CorsOptions } from "cors";
 import cookieParser from "cookie-parser";
 import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { authenticateUser } from "./lib/auth-middleware";
+import { resolveUploadsDir } from "./lib/uploads-dir";
 
 const app: Express = express();
 
@@ -32,8 +35,8 @@ const corsOptions: CorsOptions = {
       return callback(null, true);
     }
 
-    // Always allow localhost and 127.0.0.1 on any port for local development & testing
-    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+    // Always allow localhost, 127.0.0.1, private LAN subnets, and Capacitor/Ionic native app schemes
+    if (/^(https?|capacitor|ionic):\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin)) {
       return callback(null, true);
     }
 
@@ -56,6 +59,7 @@ const corsOptions: CorsOptions = {
     "X-Custom-Header",
     "X-Forwarded-Proto",
     "Cache-Control",
+    "X-ERP-API-Key",
   ],
   exposedHeaders: ["Content-Range", "X-Content-Range"],
   optionsSuccessStatus: 204,
@@ -102,8 +106,40 @@ app.use(
   }),
 );
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: "50mb" }));
+app.use(express.urlencoded({ limit: "50mb", extended: true }));
+
+// Serve uploaded files safely (authenticated in production, safe headers to prevent XSS)
+const INLINE_SAFE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf"]);
+const uploadsMiddleware = express.static(resolveUploadsDir(), {
+  setHeaders: (res, filePath) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    const ext = path.extname(filePath).toLowerCase();
+    if (!INLINE_SAFE_EXT.has(ext)) {
+      res.setHeader("Content-Disposition", `attachment; filename="${path.basename(filePath)}"`);
+    }
+  },
+});
+const tenantUploadScopeGuard = (req: Request, res: Response, next: NextFunction): void => {
+  const match = req.path.match(/^\/tenants\/(\d+)\//);
+  if (match) {
+    const requestedTenantId = Number(match[1]);
+    if (req.user && !req.user.isSuperAdmin && Number(req.user.tenantId) !== requestedTenantId) {
+      res.status(403).json({ error: "Cross-tenant file access denied" });
+      return;
+    }
+  }
+  next();
+};
+if (process.env.NODE_ENV === "production") {
+  app.use("/uploads", authenticateUser, tenantUploadScopeGuard);
+  app.use("/api/uploads", authenticateUser, tenantUploadScopeGuard);
+} else {
+  app.use("/uploads/tenants/:tenantId", authenticateUser, tenantUploadScopeGuard);
+  app.use("/api/uploads/tenants/:tenantId", authenticateUser, tenantUploadScopeGuard);
+}
+app.use("/uploads", uploadsMiddleware);
+app.use("/api/uploads", uploadsMiddleware);
 
 // Resolve user authentication for all API requests
 app.use("/api", authenticateUser);
@@ -119,6 +155,55 @@ app.use("/api", (req: Request, res: Response) => {
   });
 });
 
+// Serve built frontend bundle (SPA + PWA assets) in production
+if (process.env.NODE_ENV === "production") {
+  const frontendDistCandidates = [
+    process.env.FRONTEND_DIST_DIR ? path.resolve(process.env.FRONTEND_DIST_DIR) : "",
+    path.resolve(import.meta.dirname, "../../Turnkey 360 - Mobile/dist/public"),
+    path.resolve(process.cwd(), "artifacts/Turnkey 360 - Mobile/dist/public"),
+    path.resolve(process.cwd(), "../Turnkey 360 - Mobile/dist/public"),
+  ].filter(Boolean);
+
+  const frontendDist = frontendDistCandidates.find((dir) =>
+    fs.existsSync(path.join(dir, "index.html")),
+  );
+
+  if (frontendDist) {
+    app.use(
+      express.static(frontendDist, {
+        maxAge: "30d",
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (base === "index.html" || base === "sw.js" || base === "manifest.webmanifest") {
+            res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+          }
+        },
+      }),
+    );
+
+    app.get(/^(?!\/api(?:\/|$)|\/uploads(?:\/|$)).*/, (_req: Request, res: Response) => {
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      res.sendFile(path.join(frontendDist, "index.html"));
+    });
+  }
+}
+
+function redactBody(body: unknown): unknown {
+  if (!body || typeof body !== "object") return body;
+  if (Array.isArray(body)) return body.map(redactBody);
+  const redacted: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(body as Record<string, unknown>)) {
+    if (/password|token|secret|auth/i.test(k)) {
+      redacted[k] = "[REDACTED]";
+    } else if (v && typeof v === "object") {
+      redacted[k] = redactBody(v);
+    } else {
+      redacted[k] = v;
+    }
+  }
+  return redacted;
+}
+
 // Centralized Express JSON error handler (avoids default HTML error leaks)
 app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
   const statusCode = err.status || err.statusCode || 500;
@@ -129,7 +214,7 @@ app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
       err,
       method: req.method,
       url: req.originalUrl,
-      body: req.body,
+      body: redactBody(req.body),
     },
     "Unhandled exception caught by centralized error handler",
   );

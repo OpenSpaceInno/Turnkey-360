@@ -11,8 +11,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 
 # Copy all package.json files for workspace dependency resolution
 COPY artifacts/api-server/package.json ./artifacts/api-server/
-COPY artifacts/kanak-turnkey/package.json ./artifacts/kanak-turnkey/
-COPY artifacts/mockup-sandbox/package.json ./artifacts/mockup-sandbox/
+COPY ["artifacts/Turnkey 360 - Mobile/package.json", "./artifacts/Turnkey 360 - Mobile/"]
 COPY lib/db/package.json ./lib/db/
 COPY lib/api-client-react/package.json ./lib/api-client-react/
 COPY lib/api-spec/package.json ./lib/api-spec/

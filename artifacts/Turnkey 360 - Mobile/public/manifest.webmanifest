@@ -1,0 +1,56 @@
+{
+  "name": "Turnkey 360° — Field Operations & Construction ERP",
+  "short_name": "Turnkey 360°",
+  "description": "Mobile-first Field Operations, Daily Progress Reports (DPR), Attendance, and Project Execution PWA",
+  "start_url": "/",
+  "id": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "categories": ["business", "productivity"],
+  "shortcuts": [
+    {
+      "name": "Log Daily DPR",
+      "short_name": "Log DPR",
+      "description": "Quickly record daily site progress and workforce",
+      "url": "/?action=dpr",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Site Attendance",
+      "short_name": "Clock In",
+      "description": "Check in or out of project site",
+      "url": "/?action=attendance",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Report Punch Issue",
+      "short_name": "Report Defect",
+      "description": "Capture site defect or snag with photo",
+      "url": "/?action=punch",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

@@ -5,7 +5,7 @@ services:
   frontend:
     build:
       context: .
-      dockerfile: artifacts/kanak-turnkey/Dockerfile
+      dockerfile: artifacts/Turnkey 360 - Mobile/Dockerfile
     restart: unless-stopped
     expose:
       - "80"
