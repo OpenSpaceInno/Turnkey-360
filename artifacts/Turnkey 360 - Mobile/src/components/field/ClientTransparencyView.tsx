@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useGetCurrentUser } from "@workspace/api-client-react";
 import { ResolvedImage } from "@/components/common/ResolvedImage";
-import { downloadAuthenticated } from "@/lib/authFetch";
+import { downloadAuthenticated, parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
 import {
   ShieldCheck,
@@ -97,12 +97,11 @@ export const ClientTransparencyView: React.FC<ClientTransparencyViewProps> = ({
   });
 
   // 1. Query Client Dossier (Commercial-Masked)
-  const { data: dossier, isLoading: isDossierLoading } = useQuery({
+  const { data: dossier, isLoading: isDossierLoading, isError: isDossierError, error: dossierError, refetch: refetchDossier } = useQuery({
     queryKey: ["client-portal-dashboard", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/client-portal/dashboard?projectId=${projectId}`);
-      if (!res.ok) throw new Error("Failed to load client dossier");
-      return res.json();
+      const res = await fetch(`/api/client-portal/dashboard?projectId=${projectId}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -110,9 +109,8 @@ export const ClientTransparencyView: React.FC<ClientTransparencyViewProps> = ({
   const { data: materials = [] } = useQuery({
     queryKey: ["client-portal-materials", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/client-portal/materials?projectId=${projectId}`);
-      if (!res.ok) throw new Error("Failed to load material finishes");
-      return res.json();
+      const res = await fetch(`/api/client-portal/materials?projectId=${projectId}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -120,9 +118,8 @@ export const ClientTransparencyView: React.FC<ClientTransparencyViewProps> = ({
   const { data: handoverItems = [] } = useQuery({
     queryKey: ["client-portal-handover", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/client-portal/handover?projectId=${projectId}`);
-      if (!res.ok) throw new Error("Failed to load handover dossier");
-      return res.json();
+      const res = await fetch(`/api/client-portal/handover?projectId=${projectId}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -130,9 +127,8 @@ export const ClientTransparencyView: React.FC<ClientTransparencyViewProps> = ({
   const { data: rfis = [] } = useQuery({
     queryKey: ["client-portal-rfis", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/client-portal/rfis?projectId=${projectId}`);
-      if (!res.ok) throw new Error("Failed to load client RFIs");
-      return res.json();
+      const res = await fetch(`/api/client-portal/rfis?projectId=${projectId}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -140,9 +136,8 @@ export const ClientTransparencyView: React.FC<ClientTransparencyViewProps> = ({
   const { data: dlpDefects = [] } = useQuery({
     queryKey: ["client-portal-dlp-defects", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/client-portal/dlp-defects?projectId=${projectId}`);
-      if (!res.ok) throw new Error("Failed to load DLP defects");
-      return res.json();
+      const res = await fetch(`/api/client-portal/dlp-defects?projectId=${projectId}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -150,7 +145,7 @@ export const ClientTransparencyView: React.FC<ClientTransparencyViewProps> = ({
   const { data: variations = [] } = useQuery({
     queryKey: ["client-portal-variations", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/variation-orders?projectId=${projectId}`);
+      const res = await fetch(`/api/variation-orders?projectId=${projectId}`, { credentials: "include" });
       if (!res.ok) return [];
       return res.json();
     },
@@ -162,10 +157,10 @@ export const ClientTransparencyView: React.FC<ClientTransparencyViewProps> = ({
       const res = await fetch(`/api/client-portal/materials/${id}/action`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ action, remarks }),
       });
-      if (!res.ok) throw new Error("Failed to submit client action");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["client-portal-materials", projectId] });
@@ -181,10 +176,10 @@ export const ClientTransparencyView: React.FC<ClientTransparencyViewProps> = ({
       const res = await fetch("/api/client-portal/rfis", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ ...payload, projectId }),
       });
-      if (!res.ok) throw new Error("Failed to submit RFI");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["client-portal-rfis", projectId] });
@@ -241,10 +236,10 @@ export const ClientTransparencyView: React.FC<ClientTransparencyViewProps> = ({
       const res = await fetch("/api/client-portal/payment-advice", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ ...payload, projectId }),
       });
-      if (!res.ok) throw new Error("Failed to record payment advice");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["client-portal-dashboard", projectId] });
@@ -275,6 +270,19 @@ export const ClientTransparencyView: React.FC<ClientTransparencyViewProps> = ({
   const project = dossier?.project;
   const snags = dossier?.snags;
   const gallery = dossier?.sitePhotoGallery || [];
+
+  if (isDossierError) {
+    return (
+      <div className="p-6 rounded-xl border border-destructive/40 bg-destructive/5 text-center space-y-3">
+        <p className="text-sm font-medium text-destructive">
+          {formatFriendlyErrorMessage(dossierError, "Unable to load client portal information right now.")}
+        </p>
+        <Button size="sm" variant="outline" onClick={() => refetchDossier()}>
+          Try Again
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

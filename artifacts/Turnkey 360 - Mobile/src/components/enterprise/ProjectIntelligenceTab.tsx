@@ -27,6 +27,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 
 interface RiskData {
   riskScore: number;
@@ -67,6 +68,8 @@ export function ProjectIntelligenceTab({ projectId }: { projectId: number }) {
   const [takeoffs, setTakeoffs] = useState<TakeoffResult[]>([]);
   const [currentTakeoff, setCurrentTakeoff] = useState<TakeoffResult | null>(null);
   const [loadingRisk, setLoadingRisk] = useState(false);
+  const [riskError, setRiskError] = useState<string | null>(null);
+  const [takeoffError, setTakeoffError] = useState<string | null>(null);
   const [generatingTakeoff, setGeneratingTakeoff] = useState(false);
 
   // Takeoff generator form
@@ -81,13 +84,12 @@ export function ProjectIntelligenceTab({ projectId }: { projectId: number }) {
   const fetchRisk = async () => {
     try {
       setLoadingRisk(true);
+      setRiskError(null);
       const res = await fetch(`/api/enterprise/projects/${projectId}/risk-analysis`, { credentials: "include" });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) setRiskData(json.data);
-      }
+      const json = await parseJsonResponseSafely(res);
+      if (json?.success) setRiskData(json.data);
     } catch (err: any) {
-      console.error("Failed to fetch risk analysis", err);
+      setRiskError(formatFriendlyErrorMessage(err, "Unable to run live risk audit right now."));
     } finally {
       setLoadingRisk(false);
     }
@@ -95,19 +97,18 @@ export function ProjectIntelligenceTab({ projectId }: { projectId: number }) {
 
   const fetchTakeoffs = async () => {
     try {
+      setTakeoffError(null);
       const res = await fetch(`/api/enterprise/projects/${projectId}/takeoffs`, { credentials: "include" });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && Array.isArray(json.data) && json.data.length > 0) {
-          setTakeoffs(json.data);
-          setCurrentTakeoff(json.data[0]);
-        } else {
-          setTakeoffs([]);
-          setCurrentTakeoff(null);
-        }
+      const json = await parseJsonResponseSafely(res);
+      if (json?.success && Array.isArray(json.data) && json.data.length > 0) {
+        setTakeoffs(json.data);
+        setCurrentTakeoff(json.data[0]);
+      } else {
+        setTakeoffs([]);
+        setCurrentTakeoff(null);
       }
-    } catch (err) {
-      console.error("Failed to fetch takeoffs", err);
+    } catch (err: any) {
+      setTakeoffError(formatFriendlyErrorMessage(err, "Unable to load smart BOQ takeoffs right now."));
     }
   };
 
@@ -134,19 +135,18 @@ export function ProjectIntelligenceTab({ projectId }: { projectId: number }) {
         }),
       });
 
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          toast({ title: "Takeoff Generated", description: `Turnkey estimate computed: ${formatMoney(json.data.totalEstimatedCost)}` });
-          setCurrentTakeoff(json.data);
-          fetchTakeoffs();
-        }
-      } else {
-        const err = await res.json();
-        toast({ title: "Error", description: err.error || "Failed to generate takeoff", variant: "destructive" });
+      const json = await parseJsonResponseSafely(res);
+      if (json?.success) {
+        toast({ title: "Takeoff Generated", description: `Turnkey estimate computed: ${formatMoney(json.data.totalEstimatedCost)}` });
+        setCurrentTakeoff(json.data);
+        fetchTakeoffs();
       }
     } catch (err: any) {
-      toast({ title: "Network Error", description: err.message, variant: "destructive" });
+      toast({
+        title: "Couldn't generate takeoff",
+        description: formatFriendlyErrorMessage(err, "Please verify your takeoff details and try again."),
+        variant: "destructive",
+      });
     } finally {
       setGeneratingTakeoff(false);
     }
@@ -194,6 +194,17 @@ export function ProjectIntelligenceTab({ projectId }: { projectId: number }) {
             <Sparkles className="w-3.5 h-3.5" /> Smart BOQ Takeoff Studio
           </TabsTrigger>
         </TabsList>
+
+        {(riskError || takeoffError) && (
+          <Card className="border-destructive/40 bg-destructive/5">
+            <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-destructive">
+              <span>{riskError || takeoffError}</span>
+              <Button size="sm" variant="outline" onClick={() => { fetchRisk(); fetchTakeoffs(); }}>
+                Retry
+              </Button>
+            </CardContent>
+          </Card>
+        )}
 
         {/* ─── TAB 1: Predictive Risk & Health Audit ───────────────────────────── */}
         <TabsContent value="risk" className="space-y-4">

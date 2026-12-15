@@ -205,19 +205,17 @@ export async function recomputeProjectProgress(projectId: number): Promise<numbe
     ]);
 
     let progress: number | null = null;
-    if (tasks.length > 0) {
-      const sum = tasks.reduce(
+    if (tasks.length > 0 || cpmTasks.length > 0) {
+      const taskSum = tasks.reduce(
         (acc, t) => acc + (t.status === "completed" ? 100 : Math.min(100, Math.max(0, Number(t.progress || 0)))),
         0,
       );
-      progress = Math.round(sum / tasks.length);
-    } else if (cpmTasks.length > 0) {
-      const sum = cpmTasks.reduce(
+      const cpmSum = cpmTasks.reduce(
         (acc, t) =>
           acc + (t.status === "completed" ? 100 : Math.min(100, Math.max(0, Number(t.progressPercent || 0)))),
         0,
       );
-      progress = Math.round(sum / cpmTasks.length);
+      progress = Math.round((taskSum + cpmSum) / (tasks.length + cpmTasks.length));
     }
 
     if (progress !== null) {

@@ -18,6 +18,7 @@ import {
 import { num } from "../lib/transforms";
 import { getCurrentUser } from "../lib/session";
 import { isProjectVisibleToUser } from "./projects";
+import { computeProjectFinancialSnapshots } from "../lib/project-financials";
 
 const router: IRouter = Router();
 
@@ -59,6 +60,13 @@ router.get("/dashboard/summary", async (req, res): Promise<void> => {
           totalInvoiced: 0,
           totalPaid: 0,
           overdueInvoices: 0,
+          totalContractValue: 0,
+          totalCommitted: 0,
+          totalOverheads: 0,
+          totalProjectedCost: 0,
+          projectedMargin: 0,
+          overrunProjectCount: 0,
+          projectComparisons: [],
         },
         procurement: {
           activePos: 0,
@@ -267,6 +275,37 @@ router.get("/dashboard/summary", async (req, res): Promise<void> => {
     value: num(r.value) ?? 0,
   }));
 
+  const visibleProjectsForFin = canSeeFinancials
+    ? visibleProjectIds
+      ? await db.select().from(projectsTable).where(and(eq(projectsTable.tenantId, tenantId), inArray(projectsTable.id, visibleProjectIds)))
+      : await db.select().from(projectsTable).where(eq(projectsTable.tenantId, tenantId))
+    : [];
+  const finMap = canSeeFinancials ? await computeProjectFinancialSnapshots(visibleProjectsForFin) : new Map();
+  const projectComparisons = visibleProjectsForFin
+    .map((p) => {
+      const snap = finMap.get(Number(p.id));
+      if (!snap) return null;
+      return {
+        projectId: p.id,
+        projectName: p.name,
+        status: p.status,
+        progress: Number(p.progress || 0),
+        ...snap,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+
+  const aggTotalContractValue = projectComparisons.reduce((s, x) => s + x.revisedContractValue, 0);
+  const aggTotalBudget = projectComparisons.reduce((s, x) => s + x.approvedBudget, 0);
+  const aggTotalActualSpend = projectComparisons.reduce((s, x) => s + x.totalActualSpend, 0);
+  const aggTotalCommitted = projectComparisons.reduce((s, x) => s + x.committedSpend, 0);
+  const aggTotalOverheads = projectComparisons.reduce((s, x) => s + x.totalOverheads, 0);
+  const aggTotalProjectedCost = projectComparisons.reduce((s, x) => s + x.totalProjectedCost, 0);
+  const aggProjectedMargin = projectComparisons.reduce((s, x) => s + x.projectedMargin, 0);
+  const aggTotalInvoiced = projectComparisons.reduce((s, x) => s + x.clientBilled, 0);
+  const aggTotalCollected = projectComparisons.reduce((s, x) => s + x.clientCollected, 0);
+  const overrunProjectCount = projectComparisons.filter((x) => x.healthStatus === "overrun").length;
+
   res.json({
     totals: {
       projects: projectsCount?.c ?? 0,
@@ -278,11 +317,18 @@ router.get("/dashboard/summary", async (req, res): Promise<void> => {
     tasksByStatus,
     financials: canSeeFinancials
       ? {
-          totalBudget: num(budget?.total) ?? 0,
-          totalExpenses: num(expense?.total) ?? 0,
-          totalInvoiced: num(invoiced?.total) ?? 0,
-          totalPaid: num(paid?.total) ?? 0,
+          totalBudget: aggTotalBudget || (num(budget?.total) ?? 0),
+          totalExpenses: aggTotalActualSpend,
+          totalInvoiced: aggTotalInvoiced || (num(invoiced?.total) ?? 0),
+          totalPaid: aggTotalCollected || (num(paid?.total) ?? 0),
           overdueInvoices: overdue?.c ?? 0,
+          totalContractValue: aggTotalContractValue,
+          totalCommitted: aggTotalCommitted,
+          totalOverheads: aggTotalOverheads,
+          totalProjectedCost: aggTotalProjectedCost,
+          projectedMargin: aggProjectedMargin,
+          overrunProjectCount,
+          projectComparisons,
         }
       : {
           totalBudget: 0,
@@ -290,6 +336,13 @@ router.get("/dashboard/summary", async (req, res): Promise<void> => {
           totalInvoiced: 0,
           totalPaid: 0,
           overdueInvoices: 0,
+          totalContractValue: 0,
+          totalCommitted: 0,
+          totalOverheads: 0,
+          totalProjectedCost: 0,
+          projectedMargin: 0,
+          overrunProjectCount: 0,
+          projectComparisons: [],
         },
     procurement: {
       activePos: activePos?.c ?? 0,

@@ -351,13 +351,25 @@ export function formatFriendlyErrorMessage(
   err: unknown,
   fallback = "Something went wrong. Please try again.",
 ): string {
+  const dataObj = err && typeof err === "object" ? (err as any).data : null;
+  const dataMsg =
+    (typeof dataObj?.error === "string" && dataObj.error.trim()) ||
+    (typeof dataObj?.message === "string" && dataObj.message.trim()) ||
+    (typeof dataObj?.detail === "string" && dataObj.detail.trim()) ||
+    "";
+
   const raw =
-    err instanceof Error
+    dataMsg ||
+    (err instanceof Error
       ? err.message
       : typeof err === "string"
         ? err
-        : fallback;
-  const msg = (raw || "").trim();
+        : fallback);
+  let msg = (raw || "").trim();
+  if (!msg) return fallback;
+
+  // Strip technical "HTTP 400 Bad Request:" or "HTTP 500 Internal Server Error:" prefixes from ApiError
+  msg = msg.replace(/^HTTP\s+\d{3}(?:\s+[A-Za-z\s-]+)?:\s*/i, "").trim();
   if (!msg) return fallback;
 
   const lower = msg.toLowerCase();
@@ -383,6 +395,13 @@ export function formatFriendlyErrorMessage(
   }
   if (lower.includes("timed out") || lower.includes("aborterror")) {
     return "Server connection timed out. Please check your network signal and try again.";
+  }
+  if (
+    /\b(er_[a-z0-9_]+|drizzle|sql syntax|cannot read propert|undefined is not|is not a function|internal server error)\b/i.test(
+      msg,
+    )
+  ) {
+    return fallback;
   }
   return msg;
 }
@@ -633,8 +652,7 @@ export async function downloadAuthenticated(
 ): Promise<void> {
   const res = await authFetch(url);
   if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(errText || `Download failed (${res.status})`);
+    await parseJsonResponseSafely(res);
   }
   const blob = await res.blob();
   const objectUrl = URL.createObjectURL(blob);

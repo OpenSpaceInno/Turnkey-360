@@ -18,6 +18,7 @@ import {
 import { requireModule, requireRole, resolveRequestUser } from "../lib/auth-middleware";
 import { getUserScope } from "./projects";
 import { assertSameTenant, parsePositiveIntId, requireParamId } from "../lib/request-helpers";
+import { sendRouteError } from "../lib/error-handler";
 import { insertReturning, updateReturning, deleteReturning } from "../lib/db-helpers";
 import { getTenantWorkspacePayload } from "../lib/session";
 import {
@@ -838,7 +839,7 @@ router.get(
       res.send(result.body);
     } catch (err: any) {
       if (!res.headersSent) {
-        res.status(err?.status || 500).json({ error: err?.message || "ERP export failed" });
+        sendRouteError(res, err, "GET /erp/export", "ERP export failed. Please try again.");
       }
     }
   },
@@ -960,9 +961,11 @@ router.post(
         bytesSent: Buffer.byteLength(exported.body, "utf8"),
       });
     } catch (err: any) {
-      res.status(502).json({
-        error: `External ERP webhook unreachable: ${err?.message || "Network error"}`,
-      });
+      sendRouteError(
+        res,
+        Object.assign(new Error("External ERP webhook is unreachable. Please verify the endpoint URL and try again."), { status: 502 }),
+        "POST /erp/push",
+      );
     }
   },
 );

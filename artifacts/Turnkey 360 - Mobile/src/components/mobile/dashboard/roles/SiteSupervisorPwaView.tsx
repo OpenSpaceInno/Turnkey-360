@@ -8,6 +8,7 @@ import { PwaKpiGrid, PwaKpiItem } from "../PwaKpiGrid";
 import { NoProjectAssignedCard } from "@/components/mobile/NoProjectAssignedCard";
 import { QuickPunchDialog } from "@/components/field/QuickPunchDialog";
 import { QuickMaterialRequestDialog } from "@/components/field/QuickMaterialRequestDialog";
+import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 import { QuickRichNoteDialog } from "@/components/field/QuickRichNoteDialog";
 import { useLocation } from "wouter";
@@ -377,6 +378,13 @@ export function SiteSupervisorPwaView({
           </div>
         </div>
       </Card>
+
+      <MySiteExpenseRequestsCard
+        projectId={projectId}
+        compact
+        maxItems={3}
+        title="My Site Expense Requests"
+      />
 
       {/* Modals */}
       <QuickPunchDialog

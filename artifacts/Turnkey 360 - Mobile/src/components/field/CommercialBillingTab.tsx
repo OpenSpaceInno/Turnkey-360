@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   FileCheck2,
@@ -81,12 +82,11 @@ export const CommercialBillingTab: React.FC<CommercialBillingTabProps> = ({ proj
   });
 
   // Query Subcontractor Work Orders
-  const { data: workOrders = [], isLoading: isWOsLoading } = useQuery({
+  const { data: workOrders = [], isLoading: isWOsLoading, isError: isWOsError, error: wosError, refetch: refetchWOs } = useQuery({
     queryKey: ["commercial-work-orders", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/commercial-billing/work-orders?projectId=${projectId}`);
-      if (!res.ok) throw new Error("Failed to load work orders");
-      return res.json();
+      const res = await fetch(`/api/commercial-billing/work-orders?projectId=${projectId}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -94,7 +94,7 @@ export const CommercialBillingTab: React.FC<CommercialBillingTabProps> = ({ proj
   const { data: raBills = [] } = useQuery({
     queryKey: ["ra-bills-for-ipc", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/projects/${projectId}`);
+      const res = await fetch(`/api/projects/${projectId}`, { credentials: "include" });
       if (!res.ok) return [];
       const data = await res.json();
       return data.raBills || [];
@@ -106,20 +106,18 @@ export const CommercialBillingTab: React.FC<CommercialBillingTabProps> = ({ proj
   const { data: ipc, isLoading: isIpcLoading } = useQuery({
     queryKey: ["commercial-ipc", effectiveRaId],
     queryFn: async () => {
-      const res = await fetch(`/api/commercial-billing/ipc/${effectiveRaId}`);
-      if (!res.ok) throw new Error("Failed to load IPC calculation");
-      return res.json();
+      const res = await fetch(`/api/commercial-billing/ipc/${effectiveRaId}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
     enabled: !!effectiveRaId,
   });
 
   // Query Retention Money Register
-  const { data: retentionData, isLoading: isRetentionLoading } = useQuery({
+  const { data: retentionData, isLoading: isRetentionLoading, isError: isRetentionError, error: retentionError, refetch: refetchRetention } = useQuery({
     queryKey: ["commercial-retention", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/commercial-billing/retention?projectId=${projectId}`);
-      if (!res.ok) throw new Error("Failed to load retention records");
-      return res.json();
+      const res = await fetch(`/api/commercial-billing/retention?projectId=${projectId}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -127,7 +125,7 @@ export const CommercialBillingTab: React.FC<CommercialBillingTabProps> = ({ proj
   const { data: measurementBooks = [] } = useQuery({
     queryKey: ["measurement-books", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/measurement-books?projectId=${projectId}`);
+      const res = await fetch(`/api/measurement-books?projectId=${projectId}`, { credentials: "include" });
       if (!res.ok) return [];
       const data = await res.json();
       return Array.isArray(data) ? data : data?.measurementBooks ?? [];
@@ -136,12 +134,8 @@ export const CommercialBillingTab: React.FC<CommercialBillingTabProps> = ({ proj
 
   const certifyMbMutation = useMutation({
     mutationFn: async (mbId: number) => {
-      const res = await fetch(`/api/measurement-books/${mbId}/certify`, { method: "POST" });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || "Failed to certify Measurement Book");
-      }
-      return res.json();
+      const res = await fetch(`/api/measurement-books/${mbId}/certify`, { method: "POST", credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["measurement-books", projectId] });
@@ -151,12 +145,8 @@ export const CommercialBillingTab: React.FC<CommercialBillingTabProps> = ({ proj
 
   const convertMbToRaMutation = useMutation({
     mutationFn: async (mbId: number) => {
-      const res = await fetch(`/api/measurement-books/${mbId}/convert-to-ra-bill`, { method: "POST" });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || "Failed to convert MB to RA Bill");
-      }
-      return res.json();
+      const res = await fetch(`/api/measurement-books/${mbId}/convert-to-ra-bill`, { method: "POST", credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["measurement-books", projectId] });
@@ -173,13 +163,10 @@ export const CommercialBillingTab: React.FC<CommercialBillingTabProps> = ({ proj
       const res = await fetch("/api/commercial-billing/work-orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify(payload),
       });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Failed to create work order");
-      }
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["commercial-work-orders", projectId] });
@@ -240,10 +227,10 @@ export const CommercialBillingTab: React.FC<CommercialBillingTabProps> = ({ proj
       const res = await fetch(`/api/commercial-billing/retention/${id}/release`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ releaseAmount, releaseReference }),
       });
-      if (!res.ok) throw new Error("Failed to release retention");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["commercial-retention", projectId] });
@@ -291,6 +278,16 @@ export const CommercialBillingTab: React.FC<CommercialBillingTabProps> = ({ proj
 
   return (
     <div className="space-y-6">
+      {(isWOsError || isRetentionError) && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 flex items-center justify-between gap-2 text-xs text-destructive">
+          <span>
+            {formatFriendlyErrorMessage(wosError || retentionError, "Unable to load commercial billing data right now.")}
+          </span>
+          <Button size="sm" variant="outline" onClick={() => { refetchWOs(); refetchRetention(); }}>
+            Retry
+          </Button>
+        </div>
+      )}
       {/* Top Commercial Header & KPIs */}
       <div className="rounded-xl border border-slate-200 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-6 text-white shadow-lg">
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">

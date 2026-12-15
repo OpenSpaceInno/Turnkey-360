@@ -33,6 +33,8 @@ import { SalesCommandHub } from "@/components/dashboard/SalesCommandHub";
 import { ProcurementCommandHub } from "@/components/dashboard/ProcurementCommandHub";
 import { ViewerCommandHub } from "@/components/dashboard/ViewerCommandHub";
 import { SaasOverviewHub } from "@/pages/super-admin/SaasOverviewHub";
+import { formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { PortfolioFinancialComparisonCard } from "@/components/projects/ProjectReviewPanels";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { getDomainSubtitle } from "@/lib/domain-blueprints";
 import { hasUserPermission } from "@/lib/role-navigation";
@@ -289,7 +291,14 @@ function ExecutiveCommandHub({
         </Card>
       </div>
 
-      {/* ── 2. Operational Execution & Growth Columns ── */}
+      {/* ── 2. Portfolio Value vs Spend & Overheads Comparison ── */}
+      {financeEnabled && Array.isArray((summary as any)?.financials?.projectComparisons) && (summary as any).financials.projectComparisons.length > 0 && (
+        <PortfolioFinancialComparisonCard
+          comparisons={(summary as any).financials.projectComparisons}
+        />
+      )}
+
+      {/* ── 3. Operational Execution & Growth Columns ── */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column: Active Sites & Pipeline (8 cols) */}
         <div className="lg:col-span-8 space-y-6">
@@ -502,8 +511,20 @@ export default function Dashboard() {
   const { domainKey, isModuleEnabled, terminology } = useTenantConfig();
   const tenantName = (user as any)?.tenantName as string | undefined;
   const isPlatformConsoleMode = Boolean((user as any)?.isSuperAdmin && !(user as any)?.previewTenant);
-  const { data: summary, isLoading: isLoadingSummary } = useGetDashboardSummary();
-  const { data: activity, isLoading: isLoadingActivity } = useGetRecentActivity();
+  const {
+    data: summary,
+    isLoading: isLoadingSummary,
+    isError: isErrorSummary,
+    error: summaryError,
+    refetch: refetchSummary,
+  } = useGetDashboardSummary();
+  const {
+    data: activity,
+    isLoading: isLoadingActivity,
+    isError: isErrorActivity,
+    error: activityError,
+    refetch: refetchActivity,
+  } = useGetRecentActivity();
 
   if (isPlatformConsoleMode) {
     return <SaasOverviewHub />;
@@ -538,6 +559,32 @@ export default function Dashboard() {
           <p className="text-muted-foreground">Loading dashboard…</p>
         </div>
       </div>
+    );
+  }
+
+  if (isErrorSummary || isErrorActivity) {
+    return (
+      <Card className="border-destructive/40 max-w-lg mx-auto my-8">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-destructive text-base">
+            <AlertTriangle className="h-5 w-5" /> Unable to Load Dashboard
+          </CardTitle>
+          <CardDescription>
+            {formatFriendlyErrorMessage(summaryError || activityError, "We couldn't load your latest workspace summary. Please try again.")}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button
+            size="sm"
+            onClick={() => {
+              void refetchSummary();
+              void refetchActivity();
+            }}
+          >
+            Retry
+          </Button>
+        </CardContent>
+      </Card>
     );
   }
 

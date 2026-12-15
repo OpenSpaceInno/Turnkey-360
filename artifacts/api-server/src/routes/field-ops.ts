@@ -28,7 +28,8 @@ import {
   type AttendanceSession,
 } from "../lib/attendance-helpers";
 import { assertTransition, requireParamId } from "../lib/request-helpers";
-import { emitWorkflowEvent } from "../lib/workflow-events";
+import { sendRouteError } from "../lib/error-handler";
+import { emitWorkflowEvent, recomputeProjectProgress } from "../lib/workflow-events";
 import { insertReturning, updateReturning } from "../lib/db-helpers";
 
 const router: IRouter = Router();
@@ -186,7 +187,7 @@ router.get("/attendance/today", async (req, res): Promise<void> => {
       sessions,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -347,7 +348,7 @@ router.post("/attendance/check-in", async (req, res): Promise<void> => {
       gps,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -440,7 +441,7 @@ router.post("/attendance/check-out", async (req, res): Promise<void> => {
       checkOutTime: calc.lastCheckOutTime,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -631,7 +632,7 @@ router.post("/attendance/quick-toggle", async (req, res): Promise<void> => {
       message: `Clocked in at ${projectName}.`,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -774,7 +775,7 @@ router.get("/attendance/team", async (req, res): Promise<void> => {
 
     res.json(result);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -852,7 +853,7 @@ router.get("/attendance/history", async (req, res): Promise<void> => {
       records,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -954,7 +955,7 @@ router.get("/dpr/today", async (req, res): Promise<void> => {
       rawContent: primary.row.c.content,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -1017,7 +1018,7 @@ router.get("/dpr/yesterday", async (req, res): Promise<void> => {
       supervisor: meta.supervisor || "",
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -1214,7 +1215,7 @@ ${hindrancesStr.trim() || "None."}
       status,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -1269,7 +1270,7 @@ router.get("/dpr/pending-approvals", async (req, res): Promise<void> => {
 
     res.json(pending);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -1327,9 +1328,13 @@ router.post("/dpr/:id/approve", requireRole(["admin", "project_manager"]), async
       payload: { status: "approved", recordId: dpr.id },
     });
 
+    if (dpr.projectId) {
+      await recomputeProjectProgress(Number(dpr.projectId));
+    }
+
     res.json({ success: true, status: "approved" });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -1390,7 +1395,7 @@ router.post("/dpr/:id/request-revision", requireRole(["admin", "project_manager"
 
     res.json({ success: true, status: "revision_requested", revisionNotes: notes });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -1570,7 +1575,7 @@ router.get("/approvals/summary", async (req, res): Promise<void> => {
       raBills: pendingRaBills,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -1725,7 +1730,7 @@ router.get("/field/store-overview", async (req, res): Promise<void> => {
       },
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -1844,6 +1849,16 @@ router.post(
             .update(materialRequestsTable)
             .set({ status: "fulfilled" })
             .where(eq(materialRequestsTable.id, poRec.materialRequestId));
+          await emitWorkflowEvent({
+            type: "mr_updated",
+            projectId: resolvedProject,
+            actorId: me.id,
+            targetRoles: ["procurement_officer", "project_manager"],
+            entityType: "material_request",
+            entityId: poRec.materialRequestId,
+            auditActivity: `MR #${poRec.materialRequestId} fulfilled via Store GRN`,
+            payload: { id: poRec.materialRequestId, status: "fulfilled" },
+          });
         }
       }
     }
@@ -1895,7 +1910,7 @@ router.post(
       message: "Material received into site store inventory.",
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -2023,7 +2038,7 @@ router.post(
       message: `Issued ${qty} ${targetMaterial.unit} to ${issueData.issuedTo}. Stock updated.`,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -2160,7 +2175,7 @@ router.get("/field/subcontractor-portal", async (req, res): Promise<void> => {
       },
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -2242,7 +2257,7 @@ router.post(
       message: "Measurement sheet submitted successfully. Site Engineer has been notified for joint verification.",
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -2318,7 +2333,7 @@ router.post(
       message: `Measurement claim ${meta.claimNumber} has been updated to ${meta.status}.`,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -2409,7 +2424,7 @@ router.get("/field/supervisor-summary", async (req, res): Promise<void> => {
       })),
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 
@@ -2487,7 +2502,7 @@ router.post(
       message: `Supervisor gang muster (${totalMen} workers) & work items logged successfully.`,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");
   }
 });
 

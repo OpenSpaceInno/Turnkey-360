@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 interface ProjectEquipmentTabProps {
@@ -60,12 +61,11 @@ export const ProjectEquipmentTab: React.FC<ProjectEquipmentTabProps> = ({ projec
   });
 
   // Query project equipment
-  const { data: equipmentList = [], isLoading: isEquipmentLoading } = useQuery({
+  const { data: equipmentList = [], isLoading: isEquipmentLoading, isError: isEquipmentError, error: equipmentError, refetch: refetchEquipment } = useQuery({
     queryKey: ["project-equipment", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/equipment?projectId=${projectId}`);
-      if (!res.ok) throw new Error("Failed to load equipment");
-      return res.json();
+      const res = await fetch(`/api/equipment?projectId=${projectId}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -73,9 +73,8 @@ export const ProjectEquipmentTab: React.FC<ProjectEquipmentTabProps> = ({ projec
   const { data: costSummary } = useQuery({
     queryKey: ["equipment-cost-summary", projectId],
     queryFn: async () => {
-      const res = await fetch(`/api/equipment/cost-summary?projectId=${projectId}`);
-      if (!res.ok) throw new Error("Failed to load equipment cost summary");
-      return res.json();
+      const res = await fetch(`/api/equipment/cost-summary?projectId=${projectId}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -85,10 +84,10 @@ export const ProjectEquipmentTab: React.FC<ProjectEquipmentTabProps> = ({ projec
       const res = await fetch("/api/equipment", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ ...payload, projectId }),
       });
-      if (!res.ok) throw new Error("Failed to register equipment");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["project-equipment", projectId] });
@@ -113,10 +112,10 @@ export const ProjectEquipmentTab: React.FC<ProjectEquipmentTabProps> = ({ projec
       const res = await fetch(`/api/equipment/${activeEquipmentForLog.id}/logs`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ ...payload, projectId }),
       });
-      if (!res.ok) throw new Error("Failed to record usage log");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["project-equipment", projectId] });
@@ -132,10 +131,10 @@ export const ProjectEquipmentTab: React.FC<ProjectEquipmentTabProps> = ({ projec
       const res = await fetch(`/api/equipment/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ status }),
       });
-      if (!res.ok) throw new Error("Failed to update status");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["project-equipment", projectId] });
@@ -149,6 +148,12 @@ export const ProjectEquipmentTab: React.FC<ProjectEquipmentTabProps> = ({ projec
 
   return (
     <div className="space-y-6">
+      {isEquipmentError && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 flex items-center justify-between gap-2 text-xs text-destructive">
+          <span>{formatFriendlyErrorMessage(equipmentError, "Unable to load project equipment right now.")}</span>
+          <Button size="sm" variant="outline" onClick={() => refetchEquipment()}>Retry</Button>
+        </div>
+      )}
       {/* Top Action Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b pb-4">
         <div>

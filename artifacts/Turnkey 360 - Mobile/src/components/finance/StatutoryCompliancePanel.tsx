@@ -17,10 +17,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { downloadAuthenticated } from "@/lib/authFetch";
+import { downloadAuthenticated, parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { useToast } from "@/hooks/use-toast";
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
 
 export const StatutoryCompliancePanel: React.FC = () => {
+  const { toast } = useToast();
   const queryClient = useQueryClient();
   const currentMonth = new Date().getMonth() + 1;
   const currentYear = new Date().getFullYear();
@@ -40,24 +42,23 @@ export const StatutoryCompliancePanel: React.FC = () => {
       const res = await fetch("/api/compliance/subcontractor-tds", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           billAmount: tdsBillAmount,
           subcontractorType: tdsSubcontractorType,
           hasPan: tdsHasPan,
         }),
       });
-      if (!res.ok) throw new Error("Failed to calculate TDS");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
   });
 
   // Query Bank Reconciliation Summary
-  const { data: bankSummary, isLoading: isBankLoading } = useQuery({
+  const { data: bankSummary, isLoading: isBankLoading, isError: isBankError, error: bankError, refetch: refetchBank } = useQuery({
     queryKey: ["bank-reconciliation-summary"],
     queryFn: async () => {
-      const res = await fetch("/api/compliance/bank-reconciliation/summary");
-      if (!res.ok) throw new Error("Failed to load bank reconciliation summary");
-      return res.json();
+      const res = await fetch("/api/compliance/bank-reconciliation/summary", { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -91,14 +92,14 @@ export const StatutoryCompliancePanel: React.FC = () => {
       const res = await fetch("/api/compliance/bank-reconciliation/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           bankName: "Primary Corporate Bank",
           accountNumber: "50200012345678",
           transactions: sampleTransactions,
         }),
       });
-      if (!res.ok) throw new Error("Failed to import statement");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["bank-reconciliation-summary"] });
@@ -107,6 +108,12 @@ export const StatutoryCompliancePanel: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {isBankError && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 flex items-center justify-between gap-2 text-xs text-destructive">
+          <span>{formatFriendlyErrorMessage(bankError, "Unable to load statutory compliance records right now.")}</span>
+          <Button size="sm" variant="outline" onClick={() => refetchBank()}>Retry</Button>
+        </div>
+      )}
       {/* ─────────────────────────────────────────────────────────────────────────────
           1. GSTR-1 OUTWARD SUPPLY EXPORT
          ───────────────────────────────────────────────────────────────────────────── */}
@@ -148,12 +155,20 @@ export const StatutoryCompliancePanel: React.FC = () => {
               <Button
                 size="sm"
                 className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs"
-                onClick={() =>
-                  void downloadAuthenticated(
-                    `/api/compliance/gstr1-json?month=${selectedMonth}&year=${selectedYear}`,
-                    { filename: `GSTR1_Export_${selectedMonth}_${selectedYear}.json` }
-                  )
-                }
+                onClick={async () => {
+                  try {
+                    await downloadAuthenticated(
+                      `/api/compliance/gstr1-json?month=${selectedMonth}&year=${selectedYear}`,
+                      { filename: `GSTR1_Export_${selectedMonth}_${selectedYear}.json` }
+                    );
+                  } catch (err: any) {
+                    toast({
+                      title: "Couldn't export GSTR-1",
+                      description: formatFriendlyErrorMessage(err, "Please try again."),
+                      variant: "destructive",
+                    });
+                  }
+                }}
               >
                 <Download className="w-3.5 h-3.5" /> Download GSTR-1 JSON
               </Button>

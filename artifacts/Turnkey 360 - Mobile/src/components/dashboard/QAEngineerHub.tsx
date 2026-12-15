@@ -6,7 +6,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { RealtimePerformancePanel } from "@/components/performance/RealtimePerformancePanel";
+import { QuickExpenseDialog } from "@/components/field/QuickExpenseDialog";
+import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
 import { Link } from "wouter";
 import {
   CheckCircle2,
@@ -17,6 +20,7 @@ import {
   ArrowRight,
   Lock,
   Unlock,
+  Banknote,
 } from "lucide-react";
 
 export function QAEngineerHub() {
@@ -24,6 +28,7 @@ export function QAEngineerHub() {
   const queryClient = useQueryClient();
   const { data: projects = [] } = useListProjects();
   const [selectedProjectId, setSelectedProjectId] = useState<number | undefined>();
+  const [expenseOpen, setExpenseOpen] = useState(false);
 
   useEffect(() => {
     if (!selectedProjectId && projects.length > 0) {
@@ -33,11 +38,11 @@ export function QAEngineerHub() {
 
   const pid = selectedProjectId || projects[0]?.id;
 
-  const { data: checklists = [] } = useQuery<any[]>({
+  const { data: checklists = [], isError: isChecklistsError, error: checklistsError, refetch: refetchChecklists } = useQuery<any[]>({
     queryKey: ["quality_checklists", pid],
     queryFn: async () => {
       const res = await fetch(`/api/quality/checklists?projectId=${pid}`, { credentials: "include" });
-      return res.ok ? res.json() : [];
+      return parseJsonResponseSafely(res);
     },
     enabled: !!pid,
   });
@@ -46,7 +51,7 @@ export function QAEngineerHub() {
     queryKey: ["quality_ncrs", pid],
     queryFn: async () => {
       const res = await fetch(`/api/quality/ncr?projectId=${pid}`, { credentials: "include" });
-      return res.ok ? res.json() : [];
+      return parseJsonResponseSafely(res);
     },
     enabled: !!pid,
   });
@@ -59,7 +64,7 @@ export function QAEngineerHub() {
       const res = await fetch(`/api/quality/hold-points?projectId=${pid}&stage=${encodeURIComponent(st)}`, {
         credentials: "include",
       });
-      return res.ok ? res.json() : null;
+      return parseJsonResponseSafely(res);
     },
     enabled: !!pid,
   });
@@ -72,13 +77,19 @@ export function QAEngineerHub() {
         credentials: "include",
         body: JSON.stringify({ status, remarks: `Inspected via QA Hub (${status})` }),
       });
-      if (!res.ok) throw new Error("Failed to sign off ITP checklist");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["quality_checklists"] });
       queryClient.invalidateQueries({ queryKey: ["quality_hold_points"] });
       toast({ title: "ITP Sign-Off Saved" });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Couldn't save inspection",
+        description: formatFriendlyErrorMessage(err, "Please try again."),
+        variant: "destructive",
+      });
     },
   });
 
@@ -90,8 +101,7 @@ export function QAEngineerHub() {
         credentials: "include",
         body: JSON.stringify({ status: "closed" }),
       });
-      if (!res.ok) throw new Error("Failed to close NCR");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["quality_ncrs"] });
@@ -131,15 +141,31 @@ export function QAEngineerHub() {
               </Select>
             )}
             {pid && (
-              <Link href={`/projects/${pid}?tab=quality`}>
-                <Button size="sm" className="bg-rose-600 hover:bg-rose-700 text-white gap-1.5 text-xs">
-                  Full QA Dossier <ArrowRight className="w-3.5 h-3.5" />
+              <>
+                <Button
+                  size="sm"
+                  onClick={() => setExpenseOpen(true)}
+                  className="bg-amber-600 hover:bg-amber-700 text-white gap-1.5 text-xs font-semibold"
+                >
+                  <Banknote className="w-3.5 h-3.5" /> Request Expense
                 </Button>
-              </Link>
+                <Link href={`/projects/${pid}?tab=quality`}>
+                  <Button size="sm" className="bg-rose-600 hover:bg-rose-700 text-white gap-1.5 text-xs">
+                    Full QA Dossier <ArrowRight className="w-3.5 h-3.5" />
+                  </Button>
+                </Link>
+              </>
             )}
           </div>
         </div>
       </div>
+
+      {isChecklistsError && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 flex items-center justify-between gap-2 text-xs text-destructive">
+          <span>{formatFriendlyErrorMessage(checklistsError, "Unable to load QA inspection checklists right now.")}</span>
+          <Button size="sm" variant="outline" onClick={() => refetchChecklists()}>Retry</Button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <Card>
@@ -275,7 +301,20 @@ export function QAEngineerHub() {
         </Card>
       </div>
 
+      <MySiteExpenseRequestsCard
+        projectId={pid}
+        compact
+        maxItems={4}
+        title="QA / Testing Expense Requests"
+      />
+
       <RealtimePerformancePanel projectId={pid} focusRole="qa_engineer" />
+
+      <QuickExpenseDialog
+        open={expenseOpen}
+        onOpenChange={setExpenseOpen}
+        defaultProjectId={pid}
+      />
     </div>
   );
 }

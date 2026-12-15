@@ -51,6 +51,7 @@ import {
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/currency";
 import { RealtimePerformancePanel } from "@/components/performance/RealtimePerformancePanel";
+import { PortfolioFinancialComparisonCard } from "@/components/projects/ProjectReviewPanels";
 import { useToast } from "@/hooks/use-toast";
 
 const INR = (v: number) => formatMoney(v);
@@ -845,6 +846,10 @@ export function PMCommandHub() {
           </DialogContent>
         </Dialog>
       )}
+
+      <PortfolioFinancialComparisonCard
+        comparisons={(summary as any)?.financials?.projectComparisons || []}
+      />
 
       <RealtimePerformancePanel focusRole="project_manager" />
     </div>

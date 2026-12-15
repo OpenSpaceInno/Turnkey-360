@@ -22,7 +22,7 @@ import { generateNumber } from "../lib/numbers";
 import { ensureProcurementFlowSeed } from "../seed";
 import { gateInProduction, resolveRequestUser } from "../lib/auth-middleware";
 import { ensureProjectAccess, getUserScope } from "./projects";
-import { assertSameTenant, assertTransition, requireParamId, toDateOnlyOrNull } from "../lib/request-helpers";
+import { assertSameTenant, assertTransition, parseOptionalPositiveIntQuery, parsePositiveIntId, requireParamId, toDateOnlyOrNull } from "../lib/request-helpers";
 import { emitWorkflowEvent } from "../lib/workflow-events";
 import { insertReturning, updateReturning } from "../lib/db-helpers";
 import { emitErpWebhookEvent } from "../lib/erp-webhooks";
@@ -375,7 +375,8 @@ router.patch("/vendors/:id", async (req, res): Promise<void> => {
 // ============================================================================
 router.get(["/material-requests", "/procurement/requests"], async (req, res): Promise<void> => {
   const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin", "procurement_officer"]);
-  const projectId = req.query.projectId ? parseInt(req.query.projectId as string, 10) : undefined;
+  const projectId = parseOptionalPositiveIntQuery(req, res, "projectId");
+  if (projectId === null) return;
   const status = req.query.status as string | undefined;
 
   if (projectId && !isOrgWide && !visibleProjectIds?.has(projectId)) {
@@ -418,6 +419,12 @@ router.get(["/material-requests", "/procurement/requests"], async (req, res): Pr
 router.post(["/material-requests", "/procurement/requests"], async (req, res): Promise<void> => {
   const b = req.body ?? {};
   const me = await resolveRequestUser(req);
+  const projectIdNum = parsePositiveIntId(b.projectId);
+  if (!projectIdNum) {
+    res.status(400).json({ error: "Please select a valid project for this material request." });
+    return;
+  }
+  if (!(await ensureProjectAccess(req, res, projectIdNum, ["admin", "procurement_officer"]))) return;
 
   const firstItem = Array.isArray(b.items) && b.items.length > 0 ? b.items[0] : null;
   const title = b.title || (firstItem ? (b.items.length > 1 ? `${firstItem.materialName || firstItem.title} (+${b.items.length - 1} items)` : (firstItem.materialName || firstItem.title)) : "Material Indent");
@@ -430,7 +437,7 @@ router.post(["/material-requests", "/procurement/requests"], async (req, res): P
     .from(materialsTable)
     .where(
       and(
-        eq(materialsTable.projectId, b.projectId),
+        eq(materialsTable.projectId, projectIdNum),
         eq(materialsTable.name, title)
       )
     )
@@ -456,7 +463,7 @@ router.post(["/material-requests", "/procurement/requests"], async (req, res): P
 
   const [m] = await insertReturning(db, materialRequestsTable, {
       tenantId,
-      projectId: b.projectId,
+      projectId: projectIdNum,
       title,
       description: b.description ?? null,
       quantity,
@@ -647,6 +654,17 @@ router.patch("/material-requests/:id", async (req, res): Promise<void> => {
     res.status(404).json({ error: "Not found" });
     return;
   }
+  await emitWorkflowEvent({
+    type: "mr_updated",
+    tenantId: m.tenantId,
+    projectId: m.projectId,
+    entityType: "material_request",
+    entityId: m.id,
+    title: `Material Request Updated: ${m.title}`,
+    message: `${m.title} status is now ${m.status}.`,
+    link: `/projects/${m.projectId}`,
+    payload: { id: m.id, status: m.status },
+  });
   res.json(fMatReq(m));
 });
 
@@ -702,6 +720,23 @@ router.post(["/stock-transfers", "/procurement/transfers"], async (req, res): Pr
       notes: b.notes ?? null,
       createdById: me.id,
     });
+
+  if (t) {
+    await emitWorkflowEvent({
+      type: "stock_transfer_updated",
+      tenantId: Number(me.tenantId) || 1,
+      projectId: Number(b.toProjectId) || null,
+      actorId: me.id,
+      targetRoles: ["admin", "project_manager", "storekeeper", "procurement_officer"],
+      entityType: "stock_transfer",
+      entityId: t.id,
+      title: `Stock Transfer Created: ${t.transferNumber}`,
+      message: `${t.quantity} ${t.unit} of ${t.materialName} requested by ${me.name}.`,
+      link: `/procurement/stock`,
+      auditActivity: `Created stock transfer ${t.transferNumber}`,
+      payload: { id: t.id, status: t.status },
+    });
+  }
 
   res.status(201).json(fTransfer(t!));
 });
@@ -881,6 +916,19 @@ router.post("/rfqs", async (req, res): Promise<void> => {
       invitedVendorIds: b.invitedVendorIds ? JSON.stringify(b.invitedVendorIds) : null,
       createdById: me.id,
     });
+  if (r) {
+    await emitWorkflowEvent({
+      type: "rfq_updated",
+      tenantId: Number(me.tenantId) || 1,
+      projectId: r.projectId,
+      actorId: me.id,
+      targetRoles: ["admin", "project_manager", "procurement_officer"],
+      entityType: "rfq",
+      entityId: r.id,
+      auditActivity: `Created RFQ '${r.title}'`,
+      payload: { id: r.id, status: r.status },
+    });
+  }
   res.status(201).json(r);
 });
 
@@ -1075,12 +1123,18 @@ router.post("/rfqs/:rfqId/quotations", async (req, res): Promise<void> => {
   if (rfqId === null) return;
   const me = await resolveRequestUser(req);
   const b = req.body ?? {};
+  const vendorIdNum = parsePositiveIntId(b.vendorId);
+  const amountNum = Number(b.amount);
+  if (!vendorIdNum || !Number.isFinite(amountNum) || amountNum < 0) {
+    res.status(400).json({ error: "Please select a valid vendor and enter a valid quotation amount." });
+    return;
+  }
 
   const [q] = await insertReturning(db, quotationsTable, {
       tenantId: Number(me.tenantId) || 1,
       rfqId,
-      vendorId: b.vendorId,
-      amount: String(b.amount),
+      vendorId: vendorIdNum,
+      amount: String(amountNum),
       unitPrice: b.unitPrice != null ? String(b.unitPrice) : null,
       taxAmount: b.taxAmount != null ? String(b.taxAmount) : null,
       freightCharges: b.freightCharges != null ? String(b.freightCharges) : null,
@@ -1148,19 +1202,26 @@ router.post(["/purchase-orders", "/procurement/orders"], async (req, res): Promi
   const b = req.body ?? {};
   const me = await resolveRequestUser(req);
   const tenantId = Number(me.tenantId) || 1;
-  if (b.projectId && !(await ensureProjectAccess(req, res, b.projectId, ["admin", "procurement_officer"]))) return;
+  const projectIdNum = parsePositiveIntId(b.projectId);
+  const vendorIdNum = parsePositiveIntId(b.vendorId);
+  const totalAmountNum = Number(b.totalAmount);
+  if (!projectIdNum || !vendorIdNum || !Number.isFinite(totalAmountNum) || totalAmountNum < 0) {
+    res.status(400).json({ error: "Please select a valid project, vendor, and purchase order amount." });
+    return;
+  }
+  if (!(await ensureProjectAccess(req, res, projectIdNum, ["admin", "procurement_officer"]))) return;
   const poNumber =
     b.poNumber || (await generateNumber("PO", purchaseOrdersTable));
   const [po] = await insertReturning(db, purchaseOrdersTable, {
       tenantId,
-      projectId: b.projectId,
-      vendorId: b.vendorId,
+      projectId: projectIdNum,
+      vendorId: vendorIdNum,
       materialRequestId: b.materialRequestId ? Number(b.materialRequestId) : null,
       rfqId: b.rfqId ? Number(b.rfqId) : null,
       quotationId: b.quotationId ? Number(b.quotationId) : null,
       poNumber,
       description: b.description ?? null,
-      totalAmount: String(b.totalAmount),
+      totalAmount: String(totalAmountNum),
       deliveryDate: toDateOnlyOrNull(b.deliveryDate),
       deliveryDestination: b.deliveryDestination ?? "site",
       status: b.status ?? "draft",
@@ -1173,6 +1234,22 @@ router.post(["/purchase-orders", "/procurement/orders"], async (req, res): Promi
       projectId: po.projectId,
       vendorId: po.vendorId,
       totalAmount: Number(po.totalAmount),
+    });
+  }
+  if (po) {
+    await emitWorkflowEvent({
+      type: "po_updated",
+      tenantId,
+      projectId: po.projectId,
+      actorId: me.id,
+      targetRoles: ["admin", "project_manager", "engineer", "storekeeper", "accountant"],
+      entityType: "purchase_order",
+      entityId: po.id,
+      title: `Purchase Order ${po.status === "issued" ? "Issued" : "Created"}: ${po.poNumber}`,
+      message: `${po.poNumber} created by ${me.name}.`,
+      link: `/procurement/orders`,
+      auditActivity: `Created PO ${po.poNumber} (${po.status})`,
+      payload: { id: po.id, status: po.status },
     });
   }
   res.status(201).json(fPo(po!));
@@ -1196,6 +1273,20 @@ router.post("/purchase-orders/:id/issue", async (req, res): Promise<void> => {
       vendorId: po.vendorId,
       totalAmount: Number(po.totalAmount),
     });
+    await emitWorkflowEvent({
+      type: "po_updated",
+      tenantId: me.tenantId,
+      projectId: po.projectId,
+      actorId: me.id,
+      targetRoles: ["admin", "project_manager", "engineer", "storekeeper", "accountant"],
+      entityType: "purchase_order",
+      entityId: po.id,
+      title: `PO Issued: ${po.poNumber}`,
+      message: `${po.poNumber} was issued to vendor by ${me.name}.`,
+      link: `/procurement/orders`,
+      auditActivity: `Issued PO ${po.poNumber}`,
+      payload: { id: po.id, status: "issued" },
+    });
   }
   res.json(fPo(po!));
 });
@@ -1214,6 +1305,17 @@ router.post("/purchase-orders/:id/acknowledge", async (req, res): Promise<void> 
     res.status(404).json({ error: "PO not found" });
     return;
   }
+  await emitWorkflowEvent({
+    type: "po_updated",
+    tenantId: po.tenantId,
+    projectId: po.projectId,
+    entityType: "purchase_order",
+    entityId: po.id,
+    title: `PO Acknowledged: ${po.poNumber}`,
+    message: `Vendor acknowledged ${po.poNumber}.`,
+    link: `/procurement/orders`,
+    payload: { id: po.id, status: "acknowledged" },
+  });
   res.json(fPo(po));
 });
 
@@ -1233,6 +1335,17 @@ router.post("/purchase-orders/:id/track", async (req, res): Promise<void> => {
     res.status(404).json({ error: "PO not found" });
     return;
   }
+  await emitWorkflowEvent({
+    type: "po_updated",
+    tenantId: po.tenantId,
+    projectId: po.projectId,
+    entityType: "purchase_order",
+    entityId: po.id,
+    title: `PO Acknowledged: ${po.poNumber}`,
+    message: `Vendor acknowledged ${po.poNumber}.`,
+    link: `/procurement/orders`,
+    payload: { id: po.id, status: "acknowledged" },
+  });
   res.json(fPo(po));
 });
 
@@ -1362,20 +1475,22 @@ router.post("/purchase-orders/:id/inspect", async (req, res): Promise<void> => {
       }
 
       // 3. Reserve committed budget cleanly without double-counting AP actual spend
-      const [budgetItem] = await tx
-        .select()
-        .from(budgetItemsTable)
-        .where(eq(budgetItemsTable.projectId, po.projectId))
-        .limit(1);
+      if (po.projectId) {
+        const [budgetItem] = await tx
+          .select()
+          .from(budgetItemsTable)
+          .where(eq(budgetItemsTable.projectId, po.projectId))
+          .limit(1);
 
-      if (budgetItem) {
-        const curCommitted = Number(budgetItem.committed || 0);
-        await tx
-          .update(budgetItemsTable)
-          .set({
-            committed: String(curCommitted + Number(po.totalAmount)),
-          })
-          .where(eq(budgetItemsTable.id, budgetItem.id));
+        if (budgetItem) {
+          const curCommitted = Number(budgetItem.committed || 0);
+          await tx
+            .update(budgetItemsTable)
+            .set({
+              committed: String(curCommitted + Number(po.totalAmount)),
+            })
+            .where(eq(budgetItemsTable.id, budgetItem.id));
+        }
       }
 
       // 4. Log Audit
@@ -1465,6 +1580,17 @@ router.patch("/purchase-orders/:id", async (req, res): Promise<void> => {
     res.status(404).json({ error: "Not found" });
     return;
   }
+  await emitWorkflowEvent({
+    type: "po_updated",
+    tenantId: po.tenantId,
+    projectId: po.projectId,
+    entityType: "purchase_order",
+    entityId: po.id,
+    title: b.status ? `PO Status Updated: ${po.poNumber}` : undefined,
+    message: b.status ? `${po.poNumber} status changed to ${po.status}.` : undefined,
+    link: `/procurement/orders`,
+    payload: { id: po.id, status: po.status },
+  });
   res.json(fPo(po));
 });
 

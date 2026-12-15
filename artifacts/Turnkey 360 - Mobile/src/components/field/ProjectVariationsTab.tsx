@@ -25,6 +25,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import {
   Scale,
   Plus,
@@ -85,14 +86,13 @@ export function ProjectVariationsTab({ projectId, canManage = true }: ProjectVar
   ]);
 
   // Fetch VOs for this project
-  const { data: variationOrders = [], isLoading } = useQuery<any[]>({
+  const { data: variationOrders = [], isLoading, isError: isVosError, error: vosError, refetch: refetchVos } = useQuery<any[]>({
     queryKey: ["variation-orders", projectId],
     queryFn: async () => {
       const res = await fetch(`/api/variation-orders?projectId=${projectId}`, {
         credentials: "include",
       });
-      if (!res.ok) throw new Error("Failed to load variation orders");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     enabled: !!projectId,
   });
@@ -331,6 +331,12 @@ export function ProjectVariationsTab({ projectId, canManage = true }: ProjectVar
 
   return (
     <div className="space-y-6">
+      {isVosError && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 flex items-center justify-between gap-2 text-xs text-destructive">
+          <span>{formatFriendlyErrorMessage(vosError, "Unable to load variation orders right now.")}</span>
+          <Button size="sm" variant="outline" onClick={() => refetchVos()}>Retry</Button>
+        </div>
+      )}
       {/* ── Metric Summary Cards ── */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
         <Card className="rounded-xl border shadow-2xs">

@@ -15,6 +15,7 @@ import { authenticateUser, requireRole, resolveRequestUser } from "../lib/auth-m
 import { getUserScope } from "./projects";
 import { insertReturning } from "../lib/db-helpers";
 import { getTenantWorkspacePayload } from "../lib/session";
+import { sendRouteError } from "../lib/error-handler";
 
 const router = Router();
 
@@ -203,8 +204,7 @@ router.post("/compliance/subcontractor-tds", authenticateUser, requireRole(["adm
       depositDueDate: "7th of following calendar month",
     });
   } catch (err: any) {
-    console.error("POST /compliance/subcontractor-tds error:", err);
-    res.status(500).json({ error: err.message || "Failed to calculate TDS" });
+    sendRouteError(res, err, "POST /compliance/subcontractor-tds", "Failed to calculate TDS");
   }
 });
 
@@ -324,8 +324,7 @@ router.post("/compliance/bank-reconciliation/import", authenticateUser, requireR
       records: imported,
     });
   } catch (err: any) {
-    console.error("POST /compliance/bank-reconciliation/import error:", err);
-    res.status(500).json({ error: err.message || "Failed to import bank reconciliation statements" });
+    sendRouteError(res, err, "POST /compliance/bank-reconciliation/import", "Failed to import bank reconciliation statements");
   }
 });
 

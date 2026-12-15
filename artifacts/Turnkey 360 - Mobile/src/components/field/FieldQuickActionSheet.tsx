@@ -163,6 +163,17 @@ export function FieldQuickActionSheet({
           color: "bg-sky-500/10 text-sky-600 border-sky-500/20",
           action: openDrawingsSafely,
         },
+        {
+          id: "expense",
+          title: `Request ${siteLabel} Expense`,
+          desc: fieldOps.quickActionCopy.expenseDesc,
+          icon: Banknote,
+          color: "bg-amber-500/10 text-amber-600 border-amber-500/20",
+          action: () => {
+            onOpenChange(false);
+            setExpenseOpen(true);
+          },
+        },
       ];
     }
 
@@ -222,6 +233,17 @@ export function FieldQuickActionSheet({
           action: () => {
             onOpenChange(false);
             setMrOpen(true);
+          },
+        },
+        {
+          id: "expense",
+          title: `Request ${siteLabel} Expense`,
+          desc: "Log unloading labour, freight, or urgent store expenses",
+          icon: Banknote,
+          color: "bg-amber-500/10 text-amber-600 border-amber-500/20",
+          action: () => {
+            onOpenChange(false);
+            setExpenseOpen(true);
           },
         },
       ];
@@ -371,6 +393,17 @@ export function FieldQuickActionSheet({
             setLocation("/procurement/stock");
           },
         },
+        {
+          id: "expense",
+          title: `Request ${siteLabel} Expense`,
+          desc: "Raise urgent vendor spot purchase or sample freight claim",
+          icon: Banknote,
+          color: "bg-amber-500/10 text-amber-600 border-amber-500/20",
+          action: () => {
+            onOpenChange(false);
+            setExpenseOpen(true);
+          },
+        },
       ];
     }
 
@@ -464,6 +497,17 @@ export function FieldQuickActionSheet({
           icon: Compass,
           color: "bg-sky-500/10 text-sky-600 border-sky-500/20",
           action: openDrawingsSafely,
+        },
+        {
+          id: "expense",
+          title: `Request ${siteLabel} Expense`,
+          desc: "Raise lab testing, core-cutting, or sample courier charges",
+          icon: Banknote,
+          color: "bg-amber-500/10 text-amber-600 border-amber-500/20",
+          action: () => {
+            onOpenChange(false);
+            setExpenseOpen(true);
+          },
         },
       ];
     }

@@ -150,14 +150,25 @@ function truncate(text: string, maxLength = 300): string {
 }
 
 function buildErrorMessage(response: Response, data: unknown): string {
-  const prefix = `HTTP ${response.status} ${response.statusText}`;
+  const statusFallback =
+    response.status >= 500
+      ? "Something went wrong on our side. Please try again in a moment."
+      : response.status === 404
+        ? "The requested item could not be found."
+        : response.status === 403
+          ? "You don't have permission to perform this action."
+          : response.status === 401
+            ? "Your session has expired. Please sign in again."
+            : "We couldn't complete this request. Please check your input and try again.";
 
   if (typeof data === "string") {
     const text = data.trim();
-    if (text.startsWith("<")) {
-      return `${prefix}: Unable to reach the API service cleanly. Please verify the server is running.`;
+    if (!text || text.startsWith("<")) {
+      return response.status >= 500
+        ? "Unable to reach the server right now. Please check that the service is running and try again."
+        : statusFallback;
     }
-    return text ? `${prefix}: ${truncate(text)}` : prefix;
+    return truncate(text);
   }
 
   const title = getStringField(data, "title");
@@ -167,12 +178,12 @@ function buildErrorMessage(response: Response, data: unknown): string {
     getStringField(data, "error_description") ??
     getStringField(data, "error");
 
-  if (title && detail) return `${prefix}: ${title} — ${detail}`;
-  if (detail) return `${prefix}: ${detail}`;
-  if (message) return `${prefix}: ${message}`;
-  if (title) return `${prefix}: ${title}`;
+  if (title && detail) return `${title} — ${detail}`;
+  if (detail) return detail;
+  if (message) return message;
+  if (title) return title;
 
-  return prefix;
+  return statusFallback;
 }
 
 export class ApiError<T = unknown> extends Error {

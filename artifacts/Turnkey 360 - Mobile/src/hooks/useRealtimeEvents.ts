@@ -16,10 +16,20 @@ export function useRealtimeEvents() {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
 
+    const invalidateProjectReviews = () => {
+      queryClient.invalidateQueries({
+        predicate: (q) =>
+          typeof q.queryKey[0] === "string" &&
+          (String(q.queryKey[0]).startsWith("/api/projects") || String(q.queryKey[0]) === "projects"),
+      });
+    };
+
     const invalidatePerformance = () => {
       queryClient.invalidateQueries({ queryKey: ["/api/performance/realtime"] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard_summary"] });
       queryClient.invalidateQueries({ queryKey: ["/api/dashboard/summary"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/dashboard/activity"] });
+      queryClient.invalidateQueries({ queryKey: ["approvals_summary"] });
+      invalidateProjectReviews();
     };
 
     const hasActiveSession = () => {
@@ -239,6 +249,7 @@ export function useRealtimeEvents() {
         queryClient.invalidateQueries({ queryKey: ["/api/stock-transfers"] });
         queryClient.invalidateQueries({ queryKey: ["/api/procurement/stock-matrix"] });
         queryClient.invalidateQueries({ queryKey: ["/api/materials"] });
+        queryClient.invalidateQueries({ queryKey: ["store_overview"] });
         queryClient.invalidateQueries({ queryKey: ["store-overview"] });
         invalidatePerformance();
         toastIfTitled(payload);
@@ -248,6 +259,7 @@ export function useRealtimeEvents() {
         const payload = parsePayload(e);
         queryClient.invalidateQueries({ queryKey: ["approvals_summary"] });
         queryClient.invalidateQueries({ queryKey: ["/api/expenses"] });
+        queryClient.invalidateQueries({ queryKey: ["my_site_expenses"] });
         queryClient.invalidateQueries({ queryKey: ["/api/finance/overview"] });
         invalidatePerformance();
         toastIfTitled(payload, payload?.data?.status === "rejected" ? "destructive" : "default");
@@ -362,6 +374,39 @@ export function useRealtimeEvents() {
 
       es.addEventListener("notification_created", () => {
         queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
+      });
+
+      es.addEventListener("project_updated", (e: MessageEvent) => {
+        const payload = parsePayload(e);
+        invalidatePerformance();
+        toastIfTitled(payload);
+      });
+
+      es.addEventListener("budget_updated", (e: MessageEvent) => {
+        const payload = parsePayload(e);
+        invalidatePerformance();
+        toastIfTitled(payload);
+      });
+
+      es.addEventListener("workshop_updated", (e: MessageEvent) => {
+        const payload = parsePayload(e);
+        queryClient.invalidateQueries({ queryKey: ["/api/workshop/orders"] });
+        invalidatePerformance();
+        toastIfTitled(payload);
+      });
+
+      es.addEventListener("document_updated", () => {
+        queryClient.invalidateQueries({ queryKey: ["/api/documents"] });
+        queryClient.invalidateQueries({
+          predicate: (q) => typeof q.queryKey[0] === "string" && String(q.queryKey[0]).startsWith("/api/documents"),
+        });
+        invalidatePerformance();
+      });
+
+      es.addEventListener("attendance_marked", () => {
+        queryClient.invalidateQueries({ queryKey: ["attendance_team"] });
+        queryClient.invalidateQueries({ queryKey: ["/api/attendance/today"] });
+        invalidatePerformance();
       });
 
       es.addEventListener("performance_updated", () => {

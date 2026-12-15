@@ -5,7 +5,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
-import { Plus, Search, MapPin, Calendar, ArrowRight, Building2, Banknote, Users, Briefcase, Filter, Shield } from "lucide-react";
+import { Plus, Search, MapPin, Calendar, ArrowRight, Building2, Banknote, Users, Briefcase, Filter, Shield, AlertCircle } from "lucide-react";
+import { Card, CardContent } from "@/components/ui/card";
+import { formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { PortfolioFinancialComparisonCard, type ProjectFinancialSnapshot } from "@/components/projects/ProjectReviewPanels";
 import { format } from "date-fns";
 import { NewProjectDialog } from "@/components/dialogs/create-dialogs";
 import { formatMoney } from "@/lib/currency";
@@ -26,7 +29,7 @@ const STATUS_STYLE: Record<string, { badge: "default" | "secondary" | "outline" 
 export default function Projects() {
   const [, navigate] = useLocation();
   const { data: user } = useGetCurrentUser();
-  const { data: projects, isLoading } = useListProjects();
+  const { data: projects, isLoading, isError, error, refetch } = useListProjects();
   const [search, setSearch] = useState("");
   const [filterAssignedOnly, setFilterAssignedOnly] = useState(false);
 
@@ -110,6 +113,20 @@ export default function Projects() {
           )}
         </div>
       </div>
+
+      {isError && (
+        <Card className="border-destructive/40 bg-destructive/5">
+          <CardContent className="p-6 text-center space-y-3">
+            <div className="flex items-center justify-center gap-2 text-destructive font-medium text-sm">
+              <AlertCircle className="h-4 w-4" />
+              <span>{formatFriendlyErrorMessage(error, "Unable to load your projects right now.")}</span>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => refetch()}>
+              Try Again
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       {isLoading && (
         <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
@@ -225,6 +242,14 @@ export default function Projects() {
                             {appBudget ? formatMoney(appBudget) : "TBD"}
                           </span>
                         </div>
+                        {pAny.financialSummary && (
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-muted-foreground">Projected Spend + OH:</span>
+                            <span className={pAny.financialSummary.budgetVariance < 0 ? "font-semibold text-destructive" : "font-medium text-foreground"}>
+                              {formatMoney(pAny.financialSummary.totalProjectedCost)}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -262,6 +287,13 @@ export default function Projects() {
           </div>
         )}
       </div>
+      {canSeeBudget && (
+        <PortfolioFinancialComparisonCard
+          comparisons={(filtered || [])
+            .map((p: any) => p.financialSummary)
+            .filter(Boolean) as ProjectFinancialSnapshot[]}
+        />
+      )}
     </div>
   );
 }

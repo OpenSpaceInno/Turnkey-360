@@ -48,6 +48,7 @@ import { StepDprWizardModal } from "@/components/field/StepDprWizardModal";
 import { QuickAttendanceDialog } from "@/components/field/QuickAttendanceDialog";
 import { QuickPunchDialog } from "@/components/field/QuickPunchDialog";
 import { QuickExpenseDialog } from "@/components/field/QuickExpenseDialog";
+import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
 import { QuickMaterialRequestDialog } from "@/components/field/QuickMaterialRequestDialog";
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 
@@ -513,6 +514,14 @@ export function EngineerFieldHub() {
           </button>
         </div>
       </div>
+
+      {/* ── 3b. My Expense Requests Status Tracker ── */}
+      <MySiteExpenseRequestsCard
+        projectId={activeProject?.id}
+        compact
+        maxItems={4}
+        title="My Site Expense Requests"
+      />
 
       {/* ── 4. Today's Work Plan & Quantity Tracking ── */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

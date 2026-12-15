@@ -2,7 +2,17 @@ import { useEffect, useState } from "react";
 import { useLocation, useSearch } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useGetCurrentUser, getGetCurrentUserQueryKey } from "@workspace/api-client-react";
-import { parseJsonResponseSafely } from "@/lib/authFetch";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -117,6 +127,7 @@ export default function SuperAdminDashboardPage() {
   const [newErpFormat, setNewErpFormat] = useState("json");
   const [newErpWebhook, setNewErpWebhook] = useState("");
   const [savingErp, setSavingErp] = useState(false);
+  const [pendingDeleteTenant, setPendingDeleteTenant] = useState<any | null>(null);
 
   const tenants: any[] = overview?.tenants || [];
   const domains: any[] = overview?.domains || [];
@@ -224,20 +235,30 @@ export default function SuperAdminDashboardPage() {
     );
   };
 
-  const handleDeleteTenant = async (tenant: any) => {
+  const handleDeleteTenant = (tenant: any) => {
     if (tenant.id === 1) return;
-    if (!window.confirm(`Delete tenant "${tenant.name}" and its workspace data? This cannot be undone.`)) return;
+    setPendingDeleteTenant(tenant);
+  };
+
+  const confirmDeleteTenant = async () => {
+    if (!pendingDeleteTenant) return;
+    const tenant = pendingDeleteTenant;
     try {
       const res = await fetch(`/api/super-admin/tenants/${tenant.id}`, {
         method: "DELETE",
         credentials: "include",
       });
       await parseJsonResponseSafely(res);
+      setPendingDeleteTenant(null);
       setSelectedTenantId(1);
       await refetch();
       toast({ title: "Tenant Deleted", description: `${tenant.name} removed.` });
     } catch (err: any) {
-      toast({ title: "Delete failed", description: err.message, variant: "destructive" });
+      toast({
+        title: "Unable to delete tenant",
+        description: formatFriendlyErrorMessage(err, "Please try again."),
+        variant: "destructive",
+      });
     }
   };
 
@@ -1147,6 +1168,23 @@ export default function SuperAdminDashboardPage() {
       </Tabs>
 
       {isLoading && <p className="text-xs text-muted-foreground">Loading SaaS metrics...</p>}
+
+      <AlertDialog open={!!pendingDeleteTenant} onOpenChange={(open) => { if (!open) setPendingDeleteTenant(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Tenant Workspace?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Delete tenant &ldquo;{pendingDeleteTenant?.name}&rdquo; and its workspace data? This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmDeleteTenant} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">
+              Delete Tenant
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

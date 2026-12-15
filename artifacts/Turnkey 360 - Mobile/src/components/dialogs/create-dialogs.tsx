@@ -314,6 +314,7 @@ export function NewProjectDialog({ trigger, onCreated }: { trigger: ReactNode; o
     budget: "",
     contractValue: "",
     approvedBudget: "",
+    overheadPercent: "10",
     projectManagerId: "none",
     siteEngineerId: "none",
     siteSupervisorId: "none",
@@ -347,6 +348,7 @@ export function NewProjectDialog({ trigger, onCreated }: { trigger: ReactNode; o
           budget: budgetNum,
           contractValue: contractNum,
           approvedBudget: budgetNum,
+          overheadPercent: form.overheadPercent !== "" ? Number(form.overheadPercent) : 10,
           projectManagerId: toId(form.projectManagerId),
           siteEngineerId: toId(form.siteEngineerId),
           siteSupervisorId: toId(form.siteSupervisorId),
@@ -379,6 +381,7 @@ export function NewProjectDialog({ trigger, onCreated }: { trigger: ReactNode; o
         budget: "",
         contractValue: "",
         approvedBudget: "",
+        overheadPercent: "10",
         projectManagerId: "none",
         siteEngineerId: "none",
         siteSupervisorId: "none",
@@ -454,6 +457,17 @@ export function NewProjectDialog({ trigger, onCreated }: { trigger: ReactNode; o
               value={form.approvedBudget}
               onChange={(e) => setForm({ ...form, approvedBudget: e.target.value })}
               placeholder="e.g. 52000000"
+            />
+          </Field>
+          <Field label="Indirect Overhead Allocation (%)">
+            <Input
+              type="number"
+              min={0}
+              max={100}
+              step="0.5"
+              value={form.overheadPercent}
+              onChange={(e) => setForm({ ...form, overheadPercent: e.target.value })}
+              placeholder="10"
             />
           </Field>
           <Field label="Site GPS Latitude (Optional)">

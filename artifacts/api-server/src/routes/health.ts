@@ -1,6 +1,8 @@
 import { Router, type IRouter } from "express";
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
+import { logger } from "../lib/logger";
+import { mapErrorToHttpResponse } from "../lib/error-handler";
 
 const router: IRouter = Router();
 
@@ -14,10 +16,12 @@ const handler = async (_req: any, res: any) => {
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
+    logger.error({ err }, "Database healthcheck failed");
+    const mapped = mapErrorToHttpResponse(err, "Database connection is temporarily unavailable.");
     res.status(503).json({
       status: "error",
       database: "unhealthy",
-      error: err.message,
+      error: mapped.message,
       timestamp: new Date().toISOString(),
     });
   }

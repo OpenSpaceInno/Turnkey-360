@@ -25,7 +25,9 @@ import {
 } from "@workspace/api-client-react";
 import { canViewCommercials, getAllowedProjectTabsForRole } from "@/lib/role-navigation";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
-import { downloadAuthenticated } from "@/lib/authFetch";
+import { downloadAuthenticated, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { OperationalStatusReviewCard, ProjectFinancialComparisonPanel } from "@/components/projects/ProjectReviewPanels";
+import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
 import { useMobileProject } from "@/components/layout/mobile/MobileProjectContext";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -144,7 +146,7 @@ export default function MobileProjectDetailPage() {
   const canFieldExecute = ["admin", "project_manager", "engineer", "supervisor", "qa_engineer"].includes(role);
   const canUpdateTasks = ["admin", "project_manager", "engineer", "supervisor", "qa_engineer", "subcontractor"].includes(role);
 
-  const { data: project, isLoading } = useGetProject(projectId, {
+  const { data: project, isLoading, isError, error: projectError, refetch: refetchProject } = useGetProject(projectId, {
     query: { enabled: !!projectId, queryKey: getGetProjectQueryKey(projectId) },
   });
 
@@ -220,6 +222,26 @@ export default function MobileProjectDetailPage() {
         <div className="h-32 rounded-2xl bg-muted/60 animate-pulse" />
         <div className="h-10 rounded-xl bg-muted/60 animate-pulse" />
         <div className="h-44 rounded-2xl bg-muted/60 animate-pulse" />
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="p-6 text-center space-y-3">
+        <p className="text-sm font-semibold text-destructive">
+          {formatFriendlyErrorMessage(projectError, "Unable to load this project right now.")}
+        </p>
+        <div className="flex justify-center gap-2">
+          <Button size="sm" variant="outline" className="rounded-xl" onClick={() => refetchProject()}>
+            Try Again
+          </Button>
+          <Link href="/projects">
+            <Button size="sm" variant="ghost" className="rounded-xl">
+              Back to Projects
+            </Button>
+          </Link>
+        </div>
       </div>
     );
   }
@@ -460,6 +482,28 @@ export default function MobileProjectDetailPage() {
                 <p className="text-xs text-muted-foreground leading-relaxed">{typedProject.description}</p>
               </CardContent>
             </Card>
+          )}
+
+          <OperationalStatusReviewCard
+            compact
+            review={(typedProject as any).operationalReview}
+            onSelectTab={(tab) => handleTabChange(tab)}
+          />
+
+          {!["viewer", "subcontractor", "sales_manager"].includes(role) && (
+            <MySiteExpenseRequestsCard
+              projectId={projectId}
+              compact
+              maxItems={4}
+              title="My Expense Requests"
+            />
+          )}
+
+          {canSeeBudget && (typedProject as any).financialSummary && (
+            <ProjectFinancialComparisonPanel
+              compact
+              financials={(typedProject as any).financialSummary}
+            />
           )}
 
           {/* Collapsible Team Governance */}
@@ -747,6 +791,10 @@ export default function MobileProjectDetailPage() {
       {/* ── MONEY & BILLS (MOBILE CARDS) ── */}
       {activeTab === "budget" && canSeeBudget && (
         <div className="space-y-3">
+          <ProjectFinancialComparisonPanel
+            compact
+            financials={(typedProject as any).financialSummary}
+          />
           <div className="grid grid-cols-3 gap-2 text-center">
             <Card className="rounded-xl">
               <CardContent className="p-2.5">
@@ -864,10 +912,18 @@ export default function MobileProjectDetailPage() {
                         size="icon"
                         variant="ghost"
                         className="h-8 w-8"
-                        onClick={() =>
-                          doc.fileUrl &&
-                          downloadAuthenticated(doc.fileUrl, { filename: doc.fileName, openInTab: true })
-                        }
+                        onClick={async () => {
+                          if (!doc.fileUrl) return;
+                          try {
+                            await downloadAuthenticated(doc.fileUrl, { filename: doc.fileName, openInTab: true });
+                          } catch (err: any) {
+                            toast({
+                              title: "Unable to open file",
+                              description: formatFriendlyErrorMessage(err, "Please try again."),
+                              variant: "destructive",
+                            });
+                          }
+                        }}
                       >
                         <Download className="w-4 h-4" />
                       </Button>
@@ -1069,8 +1125,12 @@ export default function MobileProjectDetailPage() {
                   setNewTaskTitle("");
                   setNewTaskOpen(false);
                   toast({ title: "Task Created" });
-                } catch {
-                  toast({ title: "Failed to add task", variant: "destructive" });
+                } catch (err: any) {
+                  toast({
+                    title: "Couldn't add task",
+                    description: formatFriendlyErrorMessage(err, "Please check the task title and try again."),
+                    variant: "destructive",
+                  });
                 }
               }}
             >
@@ -1102,10 +1162,18 @@ export default function MobileProjectDetailPage() {
               <Button
                 className="w-full rounded-xl text-xs gap-1.5"
                 disabled={!previewDoc.fileUrl}
-                onClick={() =>
-                  previewDoc.fileUrl &&
-                  downloadAuthenticated(previewDoc.fileUrl, { filename: previewDoc.fileName, openInTab: true })
-                }
+                onClick={async () => {
+                  if (!previewDoc.fileUrl) return;
+                  try {
+                    await downloadAuthenticated(previewDoc.fileUrl, { filename: previewDoc.fileName, openInTab: true });
+                  } catch (err: any) {
+                    toast({
+                      title: "Unable to open file",
+                      description: formatFriendlyErrorMessage(err, "Please try again."),
+                      variant: "destructive",
+                    });
+                  }
+                }}
               >
                 <Download className="w-4 h-4" /> Open / Download
               </Button>

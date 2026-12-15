@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import { isProjectVisibleToUser } from "../lib/project-visibility";
 
 const router = Router();
 
@@ -6,12 +7,29 @@ type ClientConnection = {
   id: string;
   tenantId: number;
   userId?: number;
+  userObj?: any;
   isOrgWide: boolean;
   visibleProjectIds: Set<number> | null;
   res: Response;
 };
 
 const clients = new Map<string, ClientConnection>();
+
+/**
+ * Dynamically refresh connected SSE clients' visible project sets when a project is created or its team changes.
+ */
+export function refreshClientsForProject(project: any): void {
+  if (!project || !project.id) return;
+  const pid = Number(project.id);
+  const projTenantId = Number(project.tenantId) || 1;
+  for (const client of clients.values()) {
+    if (Number(client.tenantId) !== projTenantId || client.isOrgWide) continue;
+    if (client.userObj && isProjectVisibleToUser(project, client.userObj)) {
+      if (!client.visibleProjectIds) client.visibleProjectIds = new Set();
+      client.visibleProjectIds.add(pid);
+    }
+  }
+}
 
 export function broadcastEvent(
   eventType: string,
@@ -53,9 +71,12 @@ router.get("/events", async (req: Request, res: Response) => {
   let isOrgWide = false;
   let visibleProjectIds: Set<number> | null = new Set<number>();
 
+  let userObj: any = (req as any).user;
+
   try {
     const { getUserScope } = await import("./projects");
     const scope = await getUserScope(req, ["admin", "sales_manager"]);
+    userObj = scope.me ?? userObj;
     userId = scope.me?.id ?? userId;
     tenantId = Number(scope.me?.tenantId) || tenantId;
     isOrgWide = scope.isOrgWide;
@@ -74,7 +95,7 @@ router.get("/events", async (req: Request, res: Response) => {
 
   const clientId = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
-  clients.set(clientId, { id: clientId, tenantId, userId, isOrgWide, visibleProjectIds, res });
+  clients.set(clientId, { id: clientId, tenantId, userId, userObj, isOrgWide, visibleProjectIds, res });
 
   // Initial handshake
   res.write(`event: connected\n`);

@@ -31,6 +31,7 @@ import {
   RefreshCw,
   Layers,
   FileCheck2,
+  Banknote,
 } from "lucide-react";
 import { format } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
@@ -38,6 +39,8 @@ import { useTenantConfig } from "@/hooks/useTenantConfig";
 
 import { QuickPunchDialog } from "@/components/field/QuickPunchDialog";
 import { QuickMaterialRequestDialog } from "@/components/field/QuickMaterialRequestDialog";
+import { QuickExpenseDialog } from "@/components/field/QuickExpenseDialog";
+import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 
 const DEFAULT_ACTIVITY_PRESETS = [
@@ -107,6 +110,7 @@ export function SupervisorFieldHub() {
   const [showDrawings, setShowDrawings] = useState(false);
   const [showPunch, setShowPunch] = useState(false);
   const [showMaterialReq, setShowMaterialReq] = useState(false);
+  const [showExpenseReq, setShowExpenseReq] = useState(false);
 
   // Gang Headcount State
   const [masons, setMasons] = useState<number>(4);
@@ -675,9 +679,9 @@ export function SupervisorFieldHub() {
       </Card>
 
       {/* ───────────────────────────────────────────────────────────────────────── */}
-      {/* QUICK ACTIONS ROW: Defect Snap, Material Request, Pocket Drawings         */}
+      {/* QUICK ACTIONS ROW: Defect Snap, Material Request, Expense Request         */}
       {/* ───────────────────────────────────────────────────────────────────────── */}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <button
           onClick={() => setShowPunch(true)}
           className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-left hover:bg-rose-100 transition-all flex items-center gap-3 shadow-sm"
@@ -703,7 +707,27 @@ export function SupervisorFieldHub() {
             <p className="text-[11px] text-indigo-700">Site consumable indent</p>
           </div>
         </button>
+
+        <button
+          onClick={() => setShowExpenseReq(true)}
+          className="p-3.5 bg-amber-50 border border-amber-200 rounded-2xl text-left hover:bg-amber-100 transition-all flex items-center gap-3 shadow-sm"
+        >
+          <span className="p-2.5 bg-amber-600 text-white rounded-xl shadow-sm">
+            <Banknote className="h-5 w-5" />
+          </span>
+          <div>
+            <h4 className="text-xs sm:text-sm font-bold text-amber-950">Request Expense</h4>
+            <p className="text-[11px] text-amber-700">Petty cash or spot claim</p>
+          </div>
+        </button>
       </div>
+
+      <MySiteExpenseRequestsCard
+        projectId={currentProjectId ?? undefined}
+        compact
+        maxItems={4}
+        title="My Site Expense Requests"
+      />
 
       {/* ───────────────────────────────────────────────────────────────────────── */}
       {/* TODAY'S SITE MUSTER HISTORY FEED                                          */}
@@ -821,6 +845,12 @@ export function SupervisorFieldHub() {
       <QuickMaterialRequestDialog
         open={showMaterialReq}
         onOpenChange={setShowMaterialReq}
+        defaultProjectId={currentProjectId ?? undefined}
+      />
+
+      <QuickExpenseDialog
+        open={showExpenseReq}
+        onOpenChange={setShowExpenseReq}
         defaultProjectId={currentProjectId ?? undefined}
       />
     </div>

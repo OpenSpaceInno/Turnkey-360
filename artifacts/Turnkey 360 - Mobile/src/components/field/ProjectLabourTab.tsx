@@ -19,6 +19,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 interface ProjectLabourTabProps {
@@ -62,12 +63,11 @@ export const ProjectLabourTab: React.FC<ProjectLabourTabProps> = ({ projectId })
   const [attendanceDraft, setAttendanceDraft] = useState<Record<number, { status: string; overtimeHours: number }>>({});
 
   // Query daily attendance roster
-  const { data: attendanceData, isLoading: isAttendanceLoading } = useQuery({
+  const { data: attendanceData, isLoading: isAttendanceLoading, isError: isAttendanceError, error: attendanceError, refetch: refetchAttendance } = useQuery({
     queryKey: ["worker-attendance", projectId, selectedDate],
     queryFn: async () => {
-      const res = await fetch(`/api/workers/attendance?projectId=${projectId}&date=${selectedDate}`);
-      if (!res.ok) throw new Error("Failed to load worker attendance");
-      return res.json();
+      const res = await fetch(`/api/workers/attendance?projectId=${projectId}&date=${selectedDate}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -75,9 +75,8 @@ export const ProjectLabourTab: React.FC<ProjectLabourTabProps> = ({ projectId })
   const { data: workersDirectory = [], isLoading: isWorkersLoading } = useQuery({
     queryKey: ["workers-directory"],
     queryFn: async () => {
-      const res = await fetch("/api/workers");
-      if (!res.ok) throw new Error("Failed to load workers directory");
-      return res.json();
+      const res = await fetch("/api/workers", { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -89,9 +88,8 @@ export const ProjectLabourTab: React.FC<ProjectLabourTabProps> = ({ projectId })
   const { data: monthlyMusterData, isLoading: isMonthlyLoading } = useQuery({
     queryKey: ["monthly-muster", projectId, selectedMonth, currentYear],
     queryFn: async () => {
-      const res = await fetch(`/api/workers/muster-roll?projectId=${projectId}&month=${selectedMonth}&year=${currentYear}`);
-      if (!res.ok) throw new Error("Failed to load monthly muster roll");
-      return res.json();
+      const res = await fetch(`/api/workers/muster-roll?projectId=${projectId}&month=${selectedMonth}&year=${currentYear}`, { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -112,14 +110,14 @@ export const ProjectLabourTab: React.FC<ProjectLabourTabProps> = ({ projectId })
       const res = await fetch("/api/workers/attendance/bulk", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           projectId,
           date: selectedDate,
           records,
         }),
       });
-      if (!res.ok) throw new Error("Failed to save attendance");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["worker-attendance"] });
@@ -134,10 +132,10 @@ export const ProjectLabourTab: React.FC<ProjectLabourTabProps> = ({ projectId })
       const res = await fetch("/api/workers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify(payload),
       });
-      if (!res.ok) throw new Error("Failed to register worker");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["workers-directory"] });
@@ -194,6 +192,12 @@ export const ProjectLabourTab: React.FC<ProjectLabourTabProps> = ({ projectId })
 
   return (
     <div className="space-y-6">
+      {isAttendanceError && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 flex items-center justify-between gap-2 text-xs text-destructive">
+          <span>{formatFriendlyErrorMessage(attendanceError, "Unable to load worker attendance right now.")}</span>
+          <Button size="sm" variant="outline" onClick={() => refetchAttendance()}>Retry</Button>
+        </div>
+      )}
       {/* Subtab Header Navigation */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b pb-3">
         <div

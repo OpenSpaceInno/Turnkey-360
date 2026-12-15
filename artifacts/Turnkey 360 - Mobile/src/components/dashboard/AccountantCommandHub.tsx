@@ -39,6 +39,7 @@ import {
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/currency";
 import { RealtimePerformancePanel } from "@/components/performance/RealtimePerformancePanel";
+import { PortfolioFinancialComparisonCard } from "@/components/projects/ProjectReviewPanels";
 
 const INR = (v: number) => formatMoney(v);
 
@@ -348,7 +349,10 @@ export function AccountantCommandHub() {
             </TabsContent>
 
             {/* TAB 4: Project Budget vs Actuals */}
-            <TabsContent value="budget" className="space-y-3 pt-1">
+            <TabsContent value="budget" className="space-y-4 pt-1">
+              <PortfolioFinancialComparisonCard
+                comparisons={(summary as any)?.financials?.projectComparisons || []}
+              />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {projects.map((p: any) => {
                   const budget = Number(p.budget || 0);

@@ -15,6 +15,7 @@ import {
   Calendar,
   Factory,
   CheckCircle2,
+  Banknote,
   type LucideIcon,
 } from "lucide-react";
 
@@ -288,6 +289,13 @@ export function buildTenantNavItems(params: {
         { name: approvalsLabel, href: "/approvals", icon: CheckCircle2, moduleKey: "approvals" },
         { name: "Work Templates", href: "/task-templates", icon: Layers, moduleKey: "tasks" },
       ],
+    },
+    {
+      name: `${term.siteLabel || "Site"} Expenses`,
+      href: "/site-expenses",
+      icon: Banknote,
+      section: overrideSections.execution || bp.sectionLabels.execution,
+      moduleKey: "finance",
     },
     {
       name: workshopLabel,

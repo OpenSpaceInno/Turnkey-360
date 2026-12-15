@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import { authenticateUser, requireModule, requireRole } from "../lib/auth-middleware";
 import { parsePositiveIntId } from "../lib/request-helpers";
+import { mapErrorToHttpResponse } from "../lib/error-handler";
 import { generateErpExport } from "./erp-export";
 
 const router = Router();
@@ -35,7 +36,8 @@ router.get(
       res.setHeader("Content-Disposition", `attachment; filename=${result.filename}`);
       res.send(result.body);
     } catch (err: any) {
-      res.status(err?.status || 500).send(err?.message || "Failed to generate Tally XML export");
+      const mapped = mapErrorToHttpResponse(err, "Failed to generate Tally XML export");
+      res.status(mapped.statusCode).send(mapped.message);
     }
   }
 );

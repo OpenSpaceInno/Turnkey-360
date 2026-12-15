@@ -9,10 +9,11 @@ import {
   usersTable,
 } from "@workspace/db";
 import { authenticateUser, requireRole, resolveRequestUser } from "../lib/auth-middleware";
-import { broadcastEvent } from "./events";
+import { emitWorkflowEvent } from "../lib/workflow-events";
 import { ensureProjectAccess, getUserScope } from "./projects";
 import { assertSameTenant, toDateOnlyOrNull } from "../lib/request-helpers";
 import { insertReturning, updateReturning } from "../lib/db-helpers";
+import { sendRouteError } from "../lib/error-handler";
 
 const router = Router();
 
@@ -139,15 +140,20 @@ router.post(
         createdById: user?.id || null,
       });
 
-    broadcastEvent(
-      "equipment_registered",
-      created,
-      created.projectId ? { tenantId, projectId: created.projectId } : { tenantId, userId: user?.id },
-    );
+    await emitWorkflowEvent({
+      type: "equipment_registered",
+      projectId: created.projectId ?? null,
+      actorId: user?.id ?? null,
+      targetRoles: ["project_manager", "engineer", "supervisor"],
+      targetUserIds: [user?.id],
+      entityType: "equipment",
+      entityId: created.id,
+      auditActivity: `Registered equipment ${created.name} (${created.category})`,
+      payload: created,
+    });
     res.status(201).json(created);
   } catch (err: any) {
-    console.error("POST /equipment error:", err);
-    res.status(500).json({ error: err.message || "Failed to register equipment" });
+    sendRouteError(res, err, "POST /equipment", "Failed to register equipment");
   }
 });
 
@@ -200,11 +206,19 @@ router.patch(
 
     const [updated] = await updateReturning(db, equipmentTable, eq(equipmentTable.id, id), updates);
 
-    broadcastEvent("equipment_updated", updated, { tenantId: Number(me.tenantId) || 1, projectId: updated.projectId ?? undefined });
+    await emitWorkflowEvent({
+      type: "equipment_updated",
+      projectId: updated.projectId ?? null,
+      actorId: me.id,
+      targetRoles: ["project_manager", "engineer", "supervisor", "accountant"],
+      entityType: "equipment",
+      entityId: updated.id,
+      auditActivity: `Updated equipment ${updated.name} -> ${updated.status}`,
+      payload: updated,
+    });
     res.json(updated);
   } catch (err: any) {
-    console.error("PATCH /equipment/:id error:", err);
-    res.status(500).json({ error: err.message || "Failed to update equipment" });
+    sendRouteError(res, err, "PATCH /equipment/:id", "Failed to update equipment");
   }
 });
 
@@ -322,12 +336,27 @@ router.post(
         .where(eq(equipmentTable.id, equipmentId));
     }
 
-    broadcastEvent("equipment_log_added", createdLog, { tenantId: Number(me.tenantId) || 1, projectId: Number(projectId) });
-    broadcastEvent("performance_updated", { tenantId: Number(me.tenantId) || 1, projectId: Number(projectId), trigger: "equipment_log_added" }, { tenantId: Number(me.tenantId) || 1, projectId: Number(projectId) });
+    await emitWorkflowEvent({
+      type: "equipment_log_added",
+      projectId: pid,
+      actorId: user?.id ?? null,
+      targetRoles: ["project_manager", "engineer", "accountant"],
+      entityType: "equipment_log",
+      entityId: createdLog.id,
+      auditActivity: `Logged ${hoursOperated}h / ${fuelConsumedLiters}L fuel on ${eqItem.name}`,
+      payload: createdLog,
+    });
+    await emitWorkflowEvent({
+      type: "performance_updated",
+      projectId: pid,
+      actorId: user?.id ?? null,
+      entityType: "equipment_log",
+      entityId: createdLog.id,
+      payload: { tenantId: Number(me.tenantId) || 1, projectId: pid, trigger: "equipment_log_added" },
+    });
     res.status(201).json(createdLog);
   } catch (err: any) {
-    console.error("POST /equipment/:id/logs error:", err);
-    res.status(500).json({ error: err.message || "Failed to record equipment log" });
+    sendRouteError(res, err, "POST /equipment/:id/logs", "Failed to record equipment log");
   }
 });
 

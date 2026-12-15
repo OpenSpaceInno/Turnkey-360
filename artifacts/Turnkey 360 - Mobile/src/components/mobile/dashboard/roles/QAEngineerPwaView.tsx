@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PwaKpiGrid, PwaKpiItem } from "../PwaKpiGrid";
 import { PwaActionRequiredList, PwaActionItem } from "../PwaActionRequiredList";
+import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
 import { NoProjectAssignedCard } from "@/components/mobile/NoProjectAssignedCard";
 import { useToast } from "@/hooks/use-toast";
 import { Link, useLocation } from "wouter";
@@ -172,6 +173,13 @@ export function QAEngineerPwaView({ activeProject, onOpenProjectSheet }: QAEngin
         title="Quality Checks Due"
         items={actionItems}
         emptyMessage="All site quality checklists are signed off."
+      />
+
+      <MySiteExpenseRequestsCard
+        projectId={projectId}
+        compact
+        maxItems={3}
+        title="My Testing / Site Expense Requests"
       />
     </div>
   );

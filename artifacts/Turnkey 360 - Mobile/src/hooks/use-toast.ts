@@ -4,6 +4,7 @@ import type {
   ToastActionElement,
   ToastProps,
 } from "@/components/ui/toast"
+import { formatFriendlyErrorMessage } from "@/lib/authFetch"
 
 const TOAST_LIMIT = 1
 const TOAST_REMOVE_DELAY = 1000000
@@ -141,6 +142,13 @@ type Toast = Omit<ToasterToast, "id">
 
 function toast({ ...props }: Toast) {
   const id = genId()
+  const normalizedProps: Toast =
+    props.variant === "destructive" && typeof props.description === "string"
+      ? {
+          ...props,
+          description: formatFriendlyErrorMessage(props.description),
+        }
+      : props
 
   const update = (props: ToasterToast) =>
     dispatch({
@@ -152,7 +160,7 @@ function toast({ ...props }: Toast) {
   dispatch({
     type: "ADD_TOAST",
     toast: {
-      ...props,
+      ...normalizedProps,
       id,
       open: true,
       onOpenChange: (open) => {

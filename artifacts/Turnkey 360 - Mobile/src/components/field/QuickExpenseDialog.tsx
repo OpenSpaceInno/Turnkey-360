@@ -16,6 +16,7 @@ import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { useListProjects, useGetCurrentUser } from "@workspace/api-client-react";
 import { offlineFetch } from "@/lib/offlineQueue";
 import { uploadFileToServer } from "@/lib/uploadFile";
+import { formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
 import { ResolvedImage } from "@/components/common/ResolvedImage";
 import { Banknote, Camera, Upload, Trash2, Receipt } from "lucide-react";
@@ -49,6 +50,8 @@ export function QuickExpenseDialog({
     }
   }, [expenseCategories, category]);
   const [billNumber, setBillNumber] = useState("");
+  const [vendorOrShopName, setVendorOrShopName] = useState("");
+  const [paymentMode, setPaymentMode] = useState<"advance_request" | "reimbursement" | "petty_cash">("advance_request");
   const [notes, setNotes] = useState("");
   const [receiptPhoto, setReceiptPhoto] = useState<string | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -121,6 +124,8 @@ export function QuickExpenseDialog({
         projectId: Number(projectId),
         amount: numAmount,
         category,
+        paymentMode,
+        vendorOrShopName: vendorOrShopName.trim() || undefined,
         description: desc,
         billReferenceNumber: billNumber.trim() || `VCH-${Date.now().toString().slice(-4)}`,
         notes: notes.trim() || undefined,
@@ -129,30 +134,35 @@ export function QuickExpenseDialog({
       const result = await offlineFetch("/api/expenses/quick-voucher", {
         method: "POST",
         body: payload,
-        label: `Expense Voucher ${formatMoney(numAmount)}`,
+        label: `Expense Request ${formatMoney(numAmount)}`,
       });
 
       if (!result.ok) {
-        throw new Error(result.data?.error || result.data?.message || "Failed to submit expense voucher");
+        throw new Error(result.data?.error || result.data?.message || "Failed to submit expense request");
       }
 
       if (result.queued) {
         toast({
           title: "Saved Offline",
-          description: `${formatMoney(numAmount)} expense voucher queued for automatic sync.`,
+          description: `${formatMoney(numAmount)} expense request queued for automatic sync.`,
         });
       } else {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["/api/expenses"] }),
+          queryClient.invalidateQueries({ queryKey: ["my_site_expenses"] }),
+          queryClient.invalidateQueries({ queryKey: ["approvals_summary"] }),
           queryClient.invalidateQueries({ queryKey: ["/api/finance/overview"] }),
+          queryClient.invalidateQueries({ queryKey: ["/api/dashboard/summary"] }),
+          queryClient.invalidateQueries({
+            predicate: (q) => typeof q.queryKey[0] === "string" && String(q.queryKey[0]).startsWith("/api/projects"),
+          }),
           queryClient.invalidateQueries({ queryKey: ["dpr_today"] }),
           queryClient.invalidateQueries({ queryKey: ["attendance_today"] }),
         ]);
-        queryClient.invalidateQueries();
 
         toast({
-          title: "Expense Claim Submitted",
-          description: `${formatMoney(numAmount)} submitted for reimbursement approval.`,
+          title: "Expense Request Submitted",
+          description: `${formatMoney(numAmount)} sent for Project Manager & Accounts approval.`,
         });
       }
 
@@ -160,11 +170,12 @@ export function QuickExpenseDialog({
       setAmount("");
       setNotes("");
       setBillNumber("");
+      setVendorOrShopName("");
       setReceiptPhoto(null);
     } catch (err: any) {
       toast({
         title: "Submission Failed",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err, "Unable to submit expense request right now."),
         variant: "destructive",
       });
     } finally {
@@ -182,10 +193,10 @@ export function QuickExpenseDialog({
             </span>
             <div>
               <DialogTitle className="text-base font-bold text-white">
-                {siteLabel} Petty Cash Claim
+                {siteLabel} Expense Request &amp; Claim
               </DialogTitle>
               <DialogDescription className="text-xs text-amber-200">
-                Log spot expenditure with instant receipt snap
+                Raise a site expense advance, petty cash voucher, or reimbursement request
               </DialogDescription>
             </div>
           </div>
@@ -251,13 +262,48 @@ export function QuickExpenseDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label className="text-xs font-semibold">Bill / Voucher # (Optional)</Label>
-            <Input
-              placeholder="e.g. INV-9042 or Cash Memo"
-              value={billNumber}
-              onChange={(e) => setBillNumber(e.target.value)}
-              className="h-9 text-xs"
-            />
+            <Label className="text-xs font-semibold">Request / Payment Mode</Label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {[
+                { id: "advance_request", label: "Advance Request" },
+                { id: "reimbursement", label: "Reimbursement" },
+                { id: "petty_cash", label: "Petty Cash" },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setPaymentMode(m.id as any)}
+                  className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-all ${
+                    paymentMode === m.id
+                      ? "bg-amber-500/15 border-amber-500 text-amber-800 dark:text-amber-300 font-bold"
+                      : "bg-muted/40 border-border text-muted-foreground hover:bg-muted"
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Vendor / Payee (Optional)</Label>
+              <Input
+                placeholder="e.g. Hardware / Courier / Lab"
+                value={vendorOrShopName}
+                onChange={(e) => setVendorOrShopName(e.target.value)}
+                className="h-9 text-xs"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Bill / Voucher # (Optional)</Label>
+              <Input
+                placeholder="e.g. INV-9042 or Estimate"
+                value={billNumber}
+                onChange={(e) => setBillNumber(e.target.value)}
+                className="h-9 text-xs"
+              />
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -339,7 +385,7 @@ export function QuickExpenseDialog({
               disabled={isSubmitting}
               className="bg-amber-600 hover:bg-amber-700 text-white font-bold"
             >
-              {isSubmitting ? "Submitting..." : "Submit Claim"}
+              {isSubmitting ? "Submitting..." : "Submit Expense Request"}
             </Button>
           </div>
         </form>

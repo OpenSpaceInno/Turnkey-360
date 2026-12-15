@@ -25,7 +25,7 @@ import { generateNumber } from "../lib/numbers";
 import { ensureTrack1ClientBillingSeed } from "../seed";
 import { gateInProduction, resolveRequestUser } from "../lib/auth-middleware";
 import { ensureProjectAccess, getUserScope, isProjectVisibleToUser } from "./projects";
-import { assertSameTenant, assertTransition, parsePositiveIntId, requireParamId, toDateOnlyOrNull, toDecimalStringOrNull } from "../lib/request-helpers";
+import { assertSameTenant, assertTransition, parseOptionalPositiveIntQuery, parsePositiveIntId, requireParamId, toDateOnlyOrNull, toDecimalStringOrNull } from "../lib/request-helpers";
 import { emitWorkflowEvent, syncBudgetActuals } from "../lib/workflow-events";
 import { emitErpWebhookEvent } from "../lib/erp-webhooks";
 import { deleteReturning, insertReturning, updateReturning } from "../lib/db-helpers";
@@ -48,9 +48,30 @@ router.use(
 
       const isAdminOrAccountsOrPm =
         role === "admin" ||
+        role === "super_admin" ||
         role === "accountant" ||
         role === "project_manager" ||
         role.includes("project_manager");
+
+      const perms = Array.isArray((me as any)?.permissions) ? ((me as any).permissions as string[]) : [];
+      const canSubmitExpense =
+        isAdminOrAccountsOrPm ||
+        ["engineer", "supervisor", "qa_engineer", "storekeeper", "procurement_officer"].includes(role) ||
+        (!["viewer", "subcontractor", "sales_manager"].includes(role) &&
+          (perms.includes("all") ||
+            perms.some((k) =>
+              [
+                "expenses:write",
+                "field:write",
+                "dpr:create",
+                "field:muster",
+                "quality:inspect",
+                "store:grn",
+                "store:issue",
+                "procurement:requests",
+                "finance:petty_cash",
+              ].includes(k),
+            )));
 
       if (req.method === "GET" || req.method === "HEAD") {
         if (p.startsWith("/vendor-invoices") || p.startsWith("/financial-instruments") || p.startsWith("/finance/overview")) {
@@ -101,10 +122,13 @@ router.use(
           }
         }
       } else if (p === "/expenses" || p === "/expenses/quick-voucher") {
-        const allowed =
-          isAdminOrAccountsOrPm || ["engineer", "supervisor", "storekeeper", "procurement_officer"].includes(role);
-        if (!allowed) {
-          res.status(403).json({ error: "Access denied for expense submission." });
+        if (!canSubmitExpense) {
+          res.status(403).json({ error: "Access denied for expense request submission." });
+          return;
+        }
+      } else if (req.method === "DELETE" && /^\/expenses\/\d+$/.test(p)) {
+        if (!canSubmitExpense) {
+          res.status(403).json({ error: "Access denied to withdraw this expense request." });
           return;
         }
       } else if (p.includes("/expenses/") && (p.endsWith("/approve") || p.endsWith("/reject") || p.endsWith("/settle"))) {
@@ -339,9 +363,8 @@ router.get("/finance/overview", async (req, res): Promise<void> => {
 // ============================================================================
 router.get("/ra-bills", async (req, res): Promise<void> => {
   const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin"]);
-  const projectId = req.query.projectId
-    ? parseInt(req.query.projectId as string, 10)
-    : null;
+  const projectId = parseOptionalPositiveIntQuery(req, res, "projectId");
+  if (projectId === null) return;
 
   if (projectId && !isOrgWide && !visibleProjectIds?.has(projectId)) {
     res.json([]);
@@ -729,9 +752,8 @@ router.post("/ra-bills/:id/generate-invoice", async (req, res): Promise<void> =>
 // ============================================================================
 router.get("/invoices", async (req, res): Promise<void> => {
   const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin"]);
-  const projectId = req.query.projectId
-    ? parseInt(req.query.projectId as string, 10)
-    : null;
+  const projectId = parseOptionalPositiveIntQuery(req, res, "projectId");
+  if (projectId === null) return;
 
   if (projectId && !isOrgWide && !visibleProjectIds?.has(projectId)) {
     res.json([]);
@@ -804,6 +826,17 @@ router.post("/invoices", async (req, res): Promise<void> => {
       totalWithTax,
     });
   }
+
+  await emitWorkflowEvent({
+    type: "invoice_updated",
+    projectId: i!.projectId,
+    actorId: me.id,
+    targetRoles: ["admin", "accountant", "project_manager"],
+    entityType: "invoice",
+    entityId: i!.id,
+    auditActivity: `Created client invoice ${i!.invoiceNumber} (${i!.status})`,
+    payload: { id: i!.id, invoiceNumber: i!.invoiceNumber, status: i!.status },
+  });
 
   res.status(201).json(fAmt(i!));
 });
@@ -1001,9 +1034,8 @@ router.post("/invoices/:id/close", async (req, res): Promise<void> => {
 // ============================================================================
 router.get("/vendor-invoices", async (req, res): Promise<void> => {
   const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin"]);
-  const projectId = req.query.projectId
-    ? parseInt(req.query.projectId as string, 10)
-    : null;
+  const projectId = parseOptionalPositiveIntQuery(req, res, "projectId");
+  if (projectId === null) return;
 
   if (projectId && !isOrgWide && !visibleProjectIds?.has(projectId)) {
     res.json([]);
@@ -1118,6 +1150,17 @@ router.post("/vendor-invoices", async (req, res): Promise<void> => {
       status,
     });
 
+  await emitWorkflowEvent({
+    type: "vendor_invoice_updated",
+    projectId: vi!.projectId,
+    actorId: me.id,
+    targetRoles: ["admin", "accountant", "project_manager"],
+    entityType: "vendor_invoice",
+    entityId: vi!.id,
+    auditActivity: `Logged vendor invoice ${vi!.invoiceNumber} (${vi!.status})`,
+    payload: { id: vi!.id, invoiceNumber: vi!.invoiceNumber, status: vi!.status },
+  });
+
   res.status(201).json(fVendorInv(vi!));
 });
 
@@ -1192,6 +1235,17 @@ router.post("/vendor-invoices/:id/match", async (req, res): Promise<void> => {
       amount: Number(updated.amount),
     });
   }
+
+  await emitWorkflowEvent({
+    type: "vendor_invoice_updated",
+    projectId: updated!.projectId,
+    actorId: me.id,
+    targetRoles: ["admin", "accountant", "project_manager", "procurement_officer"],
+    entityType: "vendor_invoice",
+    entityId: updated!.id,
+    auditActivity: `3-way match on ${updated!.invoiceNumber} -> ${updated!.status}`,
+    payload: { id: updated!.id, status: updated!.status, isMatched },
+  });
 
   res.json(fVendorInv(updated!));
 });
@@ -1397,22 +1451,24 @@ router.post("/vendor-invoices/:id/process-payment", async (req, res): Promise<vo
   });
 
   // Synchronize Project Budget Actual Expenditure accurately and release PO committed balance
-  await syncBudgetActuals(existing.projectId, "MAT", paidAmount, "Material & Procurement Purchases");
-  if (existing.purchaseOrderId) {
-    const releaseAmt = Number(existing.poAmount || existing.amount || paidAmount);
-    if (Number.isFinite(releaseAmt) && releaseAmt > 0) {
-      const budgetRows = await db
-        .select()
-        .from(budgetItemsTable)
-        .where(eq(budgetItemsTable.projectId, existing.projectId));
-      const committedTarget =
-        budgetRows.find((b) => Number(b.committed || 0) > 0 && b.costCode.toUpperCase() === "MAT") ||
-        budgetRows.find((b) => Number(b.committed || 0) > 0);
-      if (committedTarget) {
-        await db
-          .update(budgetItemsTable)
-          .set({ committed: sql`GREATEST(0, COALESCE(committed, 0) - ${releaseAmt})` })
-          .where(eq(budgetItemsTable.id, committedTarget.id));
+  if (existing.projectId) {
+    await syncBudgetActuals(existing.projectId, "MAT", paidAmount, "Material & Procurement Purchases");
+    if (existing.purchaseOrderId) {
+      const releaseAmt = Number(existing.poAmount || existing.amount || paidAmount);
+      if (Number.isFinite(releaseAmt) && releaseAmt > 0) {
+        const budgetRows = await db
+          .select()
+          .from(budgetItemsTable)
+          .where(eq(budgetItemsTable.projectId, existing.projectId));
+        const committedTarget =
+          budgetRows.find((b) => Number(b.committed || 0) > 0 && b.costCode.toUpperCase() === "MAT") ||
+          budgetRows.find((b) => Number(b.committed || 0) > 0);
+        if (committedTarget) {
+          await db
+            .update(budgetItemsTable)
+            .set({ committed: sql`GREATEST(0, COALESCE(committed, 0) - ${releaseAmt})` })
+            .where(eq(budgetItemsTable.id, committedTarget.id));
+        }
       }
     }
   }
@@ -1494,9 +1550,16 @@ router.post("/finance/reset-track3-demo", gateInProduction, async (req, res): Pr
 router.get("/expenses", async (req, res): Promise<void> => {
   const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
   const tenantId = Number(me?.tenantId) || 1;
-  const projectId = req.query.projectId
-    ? parseInt(req.query.projectId as string, 10)
-    : null;
+  const role = me?.activeRole || "viewer";
+  const isCommercialViewer =
+    role === "admin" ||
+    role === "super_admin" ||
+    role === "accountant" ||
+    role === "project_manager" ||
+    role.includes("project_manager");
+  const mineOnly = req.query.mine === "true" || !isCommercialViewer;
+  const projectId = parseOptionalPositiveIntQuery(req, res, "projectId");
+  if (projectId === null) return;
 
   if (projectId) {
     const [proj] = await db
@@ -1523,10 +1586,15 @@ router.get("/expenses", async (req, res): Promise<void> => {
   const rows = projectId
     ? await baseQuery
         .where(and(eq(expensesTable.tenantId, tenantId), eq(expensesTable.projectId, projectId)))
-        .orderBy(desc(expensesTable.expenseDate))
-    : await baseQuery.where(eq(expensesTable.tenantId, tenantId)).orderBy(desc(expensesTable.expenseDate));
+        .orderBy(desc(expensesTable.expenseDate), desc(expensesTable.id))
+    : await baseQuery
+        .where(eq(expensesTable.tenantId, tenantId))
+        .orderBy(desc(expensesTable.expenseDate), desc(expensesTable.id));
 
   const accessibleRows = rows.filter((r) => {
+    if (mineOnly && Number(r.e.submittedById) !== Number(me?.id)) {
+      return false;
+    }
     if (!r.proj) return true;
     return isProjectVisibleToUser(r.proj, me);
   });
@@ -1594,8 +1662,11 @@ router.post("/expenses", async (req, res): Promise<void> => {
     return;
   }
 
+  const ALLOWED_PAYMENT_MODES = new Set(["petty_cash", "reimbursement", "advance_request", "upi_site"]);
   const expenseDate = b.expenseDate || new Date().toISOString().split("T")[0];
-  const paymentMode = b.paymentMode || "petty_cash";
+  const paymentMode = ALLOWED_PAYMENT_MODES.has(String(b.paymentMode || ""))
+    ? String(b.paymentMode)
+    : "petty_cash";
   const processedReceipt = processReceipt(b.receiptUrl, Number(me.tenantId) || 1);
 
   const requestedStatus = b.status === "draft" ? "draft" : "submitted";
@@ -1624,14 +1695,14 @@ router.post("/expenses", async (req, res): Promise<void> => {
     type: "expense_updated",
     projectId: e!.projectId,
     actorId: me.id,
-    targetRoles: ["project_manager"],
+    targetRoles: ["project_manager", "admin", "accountant"],
     entityType: "expense",
     entityId: e!.id,
-    title: `Site Expense Claim: ${expPostStr}`,
-    message: `${description} submitted for PM approval.`,
-    link: `/finance`,
+    title: `Site Expense Request: ${expPostStr}`,
+    message: `${description} submitted by ${me.name || "Site Team"} for PM approval.`,
+    link: `/approvals`,
     auditActivity: `Submitted expense #${e!.id} (${expPostStr})`,
-    payload: { status: e!.status, amount },
+    payload: { status: e!.status, amount, paymentMode },
   });
 
   res.status(201).json(fExp(e!));
@@ -1666,9 +1737,12 @@ router.post("/expenses/quick-voucher", async (req, res): Promise<void> => {
     return;
   }
 
+  const ALLOWED_PAYMENT_MODES = new Set(["petty_cash", "reimbursement", "advance_request", "upi_site"]);
   const expenseDate =
     b.expenseDate || new Date().toISOString().split("T")[0];
-  const paymentMode = b.paymentMode || "petty_cash";
+  const paymentMode = ALLOWED_PAYMENT_MODES.has(String(b.paymentMode || ""))
+    ? String(b.paymentMode)
+    : "petty_cash";
   const processedReceipt = processReceipt(b.receiptUrl, Number(me.tenantId) || 1);
 
   let creditedToInventory = false;
@@ -1745,14 +1819,14 @@ router.post("/expenses/quick-voucher", async (req, res): Promise<void> => {
     type: "expense_updated",
     projectId: e!.projectId,
     actorId: me.id,
-    targetRoles: ["project_manager"],
+    targetRoles: ["project_manager", "admin", "accountant"],
     entityType: "expense",
     entityId: e!.id,
-    title: `Site Expense Claim: ${qvStr}`,
-    message: `${description} submitted for PM approval.`,
-    link: `/finance`,
-    auditActivity: `Submitted expense voucher #${e!.id} (${qvStr})`,
-    payload: { status: e!.status, amount },
+    title: `Site Expense Request: ${qvStr}`,
+    message: `${description} submitted by ${me.name || "Site Team"} for approval.`,
+    link: `/approvals`,
+    auditActivity: `Submitted expense request #${e!.id} (${qvStr})`,
+    payload: { status: e!.status, amount, paymentMode },
   });
 
   res.status(201).json(fExp(e!));
@@ -1874,6 +1948,40 @@ router.post("/expenses/:id/settle", async (req, res): Promise<void> => {
   });
 
   res.json(fExp(e!));
+});
+
+router.delete("/expenses/:id", async (req, res): Promise<void> => {
+  const id = requireParamId(req, res);
+  if (id === null) return;
+  const me = await resolveRequestUser(req);
+  const [existing] = await db.select().from(expensesTable).where(eq(expensesTable.id, id)).limit(1);
+  if (!assertSameTenant(res, existing, Number(me.tenantId) || 1, "Expense request")) return;
+
+  const isSubmitter = Number(existing.submittedById) === Number(me.id);
+  const isAdmin = me?.activeRole === "admin" || me?.activeRole === "super_admin";
+  if (!isSubmitter && !isAdmin) {
+    res.status(403).json({ error: "You can only withdraw your own expense requests." });
+    return;
+  }
+  if (!["draft", "submitted"].includes(String(existing.status || ""))) {
+    res.status(400).json({
+      error: `Cannot withdraw this expense request because it is already ${existing.status}.`,
+    });
+    return;
+  }
+
+  await db.delete(expensesTable).where(and(eq(expensesTable.id, id), eq(expensesTable.tenantId, Number(me.tenantId) || 1)));
+  await emitWorkflowEvent({
+    type: "expense_updated",
+    projectId: existing.projectId,
+    actorId: me.id,
+    targetRoles: ["project_manager", "admin", "accountant"],
+    entityType: "expense",
+    entityId: id,
+    auditActivity: `Withdrew expense request #${id}`,
+    payload: { id, deleted: true },
+  });
+  res.json({ success: true, id });
 });
 
 router.post("/finance/replenish-float", async (req, res): Promise<void> => {

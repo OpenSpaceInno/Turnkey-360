@@ -8,6 +8,7 @@ import router from "./routes";
 import { logger } from "./lib/logger";
 import { authenticateUser } from "./lib/auth-middleware";
 import { resolveUploadsDir } from "./lib/uploads-dir";
+import { mapErrorToHttpResponse } from "./lib/error-handler";
 
 const app: Express = express();
 
@@ -204,14 +205,14 @@ function redactBody(body: unknown): unknown {
   return redacted;
 }
 
-// Centralized Express JSON error handler (avoids default HTML error leaks)
+// Centralized Express JSON error handler (avoids default HTML or raw SQL error leaks)
 app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
-  const statusCode = err.status || err.statusCode || 500;
-  const message = err.message || "An unexpected internal server error occurred";
+  const mapped = mapErrorToHttpResponse(err);
 
   logger.error(
     {
       err,
+      statusCode: mapped.statusCode,
       method: req.method,
       url: req.originalUrl,
       body: redactBody(req.body),
@@ -219,9 +220,11 @@ app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     "Unhandled exception caught by centralized error handler",
   );
 
-  res.status(statusCode).json({
-    error: message,
-    statusCode,
+  if (res.headersSent) return;
+
+  res.status(mapped.statusCode).json({
+    error: mapped.message,
+    statusCode: mapped.statusCode,
     path: req.originalUrl,
     timestamp: new Date().toISOString(),
   });

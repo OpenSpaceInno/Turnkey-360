@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef } from "react";
 import { useParams, Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { downloadAuthenticated, parseJsonResponseSafely } from "@/lib/authFetch";
+import { downloadAuthenticated, parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { OperationalStatusReviewCard, ProjectFinancialComparisonPanel } from "@/components/projects/ProjectReviewPanels";
+import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
 import { uploadFileToServer } from "@/lib/uploadFile";
 import {
   ProjectLeadershipFields,
@@ -138,6 +140,7 @@ function EditProjectDialog({ project, projectId, onSuccess, canSeeBudget }: { pr
     budget: project.budget != null ? String(project.budget) : "",
     contractValue: pAny.contractValue != null ? String(pAny.contractValue) : (project.budget != null ? String(project.budget) : ""),
     approvedBudget: pAny.approvedBudget != null ? String(pAny.approvedBudget) : (project.budget != null ? String(project.budget) : ""),
+    overheadPercent: pAny.overheadPercent != null ? String(pAny.overheadPercent) : "10",
     teamSize: project.teamSize != null ? String(project.teamSize) : "",
     startDate: project.startDate ?? "",
     endDate: project.endDate ?? "",
@@ -167,6 +170,7 @@ function EditProjectDialog({ project, projectId, onSuccess, canSeeBudget }: { pr
           budget: form.approvedBudget ? Number(form.approvedBudget) : (form.budget ? Number(form.budget) : null),
           contractValue: form.contractValue ? Number(form.contractValue) : null,
           approvedBudget: form.approvedBudget ? Number(form.approvedBudget) : null,
+          overheadPercent: form.overheadPercent !== "" ? Number(form.overheadPercent) : 10,
           ...toLeadershipPayload(leadership),
           teamSize: form.teamSize ? Number(form.teamSize) : null,
           startDate: form.startDate || null,
@@ -238,6 +242,10 @@ function EditProjectDialog({ project, projectId, onSuccess, canSeeBudget }: { pr
                   <Label className="text-xs uppercase tracking-wide text-muted-foreground">Approved Cost Budget ({getCurrencySymbol()})</Label>
                   <Input type="number" value={form.approvedBudget} onChange={e => setForm({ ...form, approvedBudget: e.target.value })} placeholder="Internal cost code budget" />
                 </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs uppercase tracking-wide text-muted-foreground">Indirect Overhead Allocation (%)</Label>
+                  <Input type="number" min={0} max={100} step="0.5" value={form.overheadPercent} onChange={e => setForm({ ...form, overheadPercent: e.target.value })} placeholder="10.0" />
+                </div>
               </>
             )}
             <div className="space-y-1.5">
@@ -298,22 +306,30 @@ function CreateTaskDialog({ projectId, onSuccess }: { projectId: number; onSucce
 
   const handleSave = async () => {
     if (!form.title.trim()) return;
-    await create.mutateAsync({
-      data: {
-        projectId,
-        title: form.title,
-        description: form.description || null,
-        priority: form.priority as TaskInput["priority"],
-        status: form.status as TaskInput["status"],
-        assignedToId: form.assignedToId && form.assignedToId !== "none" ? Number(form.assignedToId) : null,
-        startDate: form.startDate || null,
-        endDate: form.endDate || null,
-      },
-    });
-    toast({ title: "Task created" });
-    setOpen(false);
-    setForm({ title: "", description: "", priority: "medium", status: "todo", assignedToId: "none", startDate: "", endDate: "" });
-    onSuccess();
+    try {
+      await create.mutateAsync({
+        data: {
+          projectId,
+          title: form.title,
+          description: form.description || null,
+          priority: form.priority as TaskInput["priority"],
+          status: form.status as TaskInput["status"],
+          assignedToId: form.assignedToId && form.assignedToId !== "none" ? Number(form.assignedToId) : null,
+          startDate: form.startDate || null,
+          endDate: form.endDate || null,
+        },
+      });
+      toast({ title: "Task created" });
+      setOpen(false);
+      setForm({ title: "", description: "", priority: "medium", status: "todo", assignedToId: "none", startDate: "", endDate: "" });
+      onSuccess();
+    } catch (err: any) {
+      toast({
+        title: "Couldn't create task",
+        description: formatFriendlyErrorMessage(err, "Please check the task details and try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   return (
@@ -435,30 +451,46 @@ function EditTaskDialog({ task, projectId, onSuccess }: { task: Task; projectId:
   }, [open, task]);
 
   const handleSave = async () => {
-    await update.mutateAsync({
-      id: task.id,
-      data: {
-        projectId,
-        title: form.title,
-        description: form.description || null,
-        priority: form.priority as TaskInput["priority"],
-        status: form.status as TaskInput["status"],
-        progress: Number(form.progress),
-        assignedToId: form.assignedToId && form.assignedToId !== "none" ? Number(form.assignedToId) : null,
-        startDate: form.startDate || null,
-        endDate: form.endDate || null,
-      } as TaskInput,
-    });
-    toast({ title: "Task updated" });
-    setOpen(false);
-    onSuccess();
+    try {
+      await update.mutateAsync({
+        id: task.id,
+        data: {
+          projectId,
+          title: form.title,
+          description: form.description || null,
+          priority: form.priority as TaskInput["priority"],
+          status: form.status as TaskInput["status"],
+          progress: Number(form.progress),
+          assignedToId: form.assignedToId && form.assignedToId !== "none" ? Number(form.assignedToId) : null,
+          startDate: form.startDate || null,
+          endDate: form.endDate || null,
+        } as TaskInput,
+      });
+      toast({ title: "Task updated" });
+      setOpen(false);
+      onSuccess();
+    } catch (err: any) {
+      toast({
+        title: "Couldn't update task",
+        description: formatFriendlyErrorMessage(err, "Please verify the task fields and try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   const handleDelete = async () => {
-    await del.mutateAsync({ id: task.id });
-    await qc.invalidateQueries({ queryKey: getListTasksQueryKey({ projectId }) });
-    toast({ title: "Task deleted", variant: "destructive" });
-    setOpen(false);
+    try {
+      await del.mutateAsync({ id: task.id });
+      await qc.invalidateQueries({ queryKey: getListTasksQueryKey({ projectId }) });
+      toast({ title: "Task deleted", variant: "destructive" });
+      setOpen(false);
+    } catch (err: any) {
+      toast({
+        title: "Couldn't delete task",
+        description: formatFriendlyErrorMessage(err, "Please try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   return (
@@ -569,20 +601,28 @@ function AddBudgetItemDialog({ projectId, onSuccess }: { projectId: number; onSu
 
   const handleSave = async () => {
     if (!form.costCode.trim() || !form.description.trim()) return;
-    await create.mutateAsync({
-      projectId,
-      data: {
-        costCode: form.costCode,
-        description: form.description,
-        budgeted: Number(form.budgeted) || 0,
-        committed: Number(form.committed) || 0,
-        actual: Number(form.actual) || 0,
-      },
-    });
-    toast({ title: "Budget item added" });
-    setOpen(false);
-    setForm({ costCode: "", description: "", budgeted: "", committed: "", actual: "" });
-    onSuccess();
+    try {
+      await create.mutateAsync({
+        projectId,
+        data: {
+          costCode: form.costCode,
+          description: form.description,
+          budgeted: Number(form.budgeted) || 0,
+          committed: Number(form.committed) || 0,
+          actual: Number(form.actual) || 0,
+        },
+      });
+      toast({ title: "Budget item added" });
+      setOpen(false);
+      setForm({ costCode: "", description: "", budgeted: "", committed: "", actual: "" });
+      onSuccess();
+    } catch (err: any) {
+      toast({
+        title: "Couldn't add budget item",
+        description: formatFriendlyErrorMessage(err, "Please check the cost code and amounts."),
+        variant: "destructive",
+      });
+    }
   };
 
   return (
@@ -646,26 +686,42 @@ function EditBudgetItemDialog({ item, projectId, onSuccess }: { item: BudgetItem
   const qc = useQueryClient();
 
   const handleSave = async () => {
-    await update.mutateAsync({
-      id: item.id,
-      data: {
-        costCode: form.costCode,
-        description: form.description,
-        budgeted: Number(form.budgeted),
-        committed: Number(form.committed),
-        actual: Number(form.actual),
-      } as BudgetItemInput,
-    });
-    toast({ title: "Budget item updated" });
-    setOpen(false);
-    onSuccess();
+    try {
+      await update.mutateAsync({
+        id: item.id,
+        data: {
+          costCode: form.costCode,
+          description: form.description,
+          budgeted: Number(form.budgeted),
+          committed: Number(form.committed),
+          actual: Number(form.actual),
+        } as BudgetItemInput,
+      });
+      toast({ title: "Budget item updated" });
+      setOpen(false);
+      onSuccess();
+    } catch (err: any) {
+      toast({
+        title: "Couldn't update budget item",
+        description: formatFriendlyErrorMessage(err, "Please check the amounts and try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   const handleDelete = async () => {
-    await del.mutateAsync({ id: item.id });
-    await qc.invalidateQueries({ queryKey: getListBudgetItemsQueryKey(projectId) });
-    toast({ title: "Budget item deleted", variant: "destructive" });
-    setOpen(false);
+    try {
+      await del.mutateAsync({ id: item.id });
+      await qc.invalidateQueries({ queryKey: getListBudgetItemsQueryKey(projectId) });
+      toast({ title: "Budget item deleted", variant: "destructive" });
+      setOpen(false);
+    } catch (err: any) {
+      toast({
+        title: "Couldn't delete budget item",
+        description: formatFriendlyErrorMessage(err, "Please try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   return (
@@ -725,19 +781,27 @@ function CreateRaBillDialog({ projectId, onSuccess }: { projectId: number; onSuc
 
   const handleSave = async () => {
     if (!form.amount) return;
-    await create.mutateAsync({
-      data: {
-        projectId,
-        billNumber: "",
-        description: form.description || null,
-        amount: Number(form.amount),
-        milestone: form.milestone || null,
-      },
-    });
-    toast({ title: "RA Bill created" });
-    setOpen(false);
-    setForm({ description: "", amount: "", milestone: "" });
-    onSuccess();
+    try {
+      await create.mutateAsync({
+        data: {
+          projectId,
+          billNumber: "",
+          description: form.description || null,
+          amount: Number(form.amount),
+          milestone: form.milestone || null,
+        },
+      });
+      toast({ title: "RA Bill created" });
+      setOpen(false);
+      setForm({ description: "", amount: "", milestone: "" });
+      onSuccess();
+    } catch (err: any) {
+      toast({
+        title: "Couldn't create RA bill",
+        description: formatFriendlyErrorMessage(err, "Please check the bill amount and try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   return (
@@ -792,21 +856,29 @@ function AddStakeholderDialog({ projectId, onSuccess }: { projectId: number; onS
 
   const handleSave = async () => {
     if (!form.name.trim()) return;
-    await create.mutateAsync({
-      data: {
-        projectId,
-        name: form.name,
-        email: form.email || null,
-        phone: form.phone || null,
-        organization: form.organization || null,
-        role: form.role || null,
-        accessLevel: form.accessLevel as StakeholderInput["accessLevel"],
-      },
-    });
-    toast({ title: "Stakeholder added" });
-    setOpen(false);
-    setForm({ name: "", email: "", phone: "", organization: "", role: "", accessLevel: "read" });
-    onSuccess();
+    try {
+      await create.mutateAsync({
+        data: {
+          projectId,
+          name: form.name,
+          email: form.email || null,
+          phone: form.phone || null,
+          organization: form.organization || null,
+          role: form.role || null,
+          accessLevel: form.accessLevel as StakeholderInput["accessLevel"],
+        },
+      });
+      toast({ title: "Stakeholder added" });
+      setOpen(false);
+      setForm({ name: "", email: "", phone: "", organization: "", role: "", accessLevel: "read" });
+      onSuccess();
+    } catch (err: any) {
+      toast({
+        title: "Couldn't add stakeholder",
+        description: formatFriendlyErrorMessage(err, "Please check the stakeholder details and try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   return (
@@ -965,23 +1037,31 @@ function AddDocumentDialog({ projectId, onSuccess }: { projectId: number; onSucc
 
   const handleSave = async () => {
     if (!form.fileName.trim()) return;
-    await create.mutateAsync({
-      data: {
-        projectId,
-        fileName: form.fileName,
-        category: form.category as DocumentInput["category"],
-        status: form.status as DocumentInput["status"],
-        description: form.description || null,
-        fileType: fileData?.type || null,
-        fileSize: fileData?.size || null,
-        fileUrl: fileData?.url || null,
-      } as DocumentInput,
-    });
-    toast({ title: "Drawing / Document uploaded successfully" });
-    setOpen(false);
-    setForm({ fileName: "", category: "drawing", status: "draft", description: "" });
-    setFileData(null);
-    onSuccess();
+    try {
+      await create.mutateAsync({
+        data: {
+          projectId,
+          fileName: form.fileName,
+          category: form.category as DocumentInput["category"],
+          status: form.status as DocumentInput["status"],
+          description: form.description || null,
+          fileType: fileData?.type || null,
+          fileSize: fileData?.size || null,
+          fileUrl: fileData?.url || null,
+        } as DocumentInput,
+      });
+      toast({ title: "Drawing / Document uploaded successfully" });
+      setOpen(false);
+      setForm({ fileName: "", category: "drawing", status: "draft", description: "" });
+      setFileData(null);
+      onSuccess();
+    } catch (err: any) {
+      toast({
+        title: "Couldn't save document",
+        description: formatFriendlyErrorMessage(err, "Please check the document details and try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   const formatFileSize = (bytes?: number | null) => {
@@ -1422,7 +1502,7 @@ export default function ProjectDetail() {
   const canSeeBudget = canViewCommercials(role);
   const { isModuleEnabled } = useTenantConfig();
 
-  const { data: project, isLoading } = useGetProject(projectId, {
+  const { data: project, isLoading, isError, error: projectError, refetch: refetchProject } = useGetProject(projectId, {
     query: { enabled: !!projectId, queryKey: getGetProjectQueryKey(projectId) },
   });
 
@@ -1529,7 +1609,22 @@ export default function ProjectDetail() {
   );
   const applyTemplate = useApplyTaskTemplate();
 
-  if (isLoading) return <div className="p-6">Loading project details...</div>;
+  if (isLoading) return <div className="p-6 text-sm text-muted-foreground">Loading project details...</div>;
+  if (isError) {
+    return (
+      <Card className="m-6 border-destructive/40 bg-destructive/5">
+        <CardContent className="p-6 text-center space-y-3">
+          <p className="text-sm font-medium text-destructive">
+            {formatFriendlyErrorMessage(projectError, "Unable to load this project right now.")}
+          </p>
+          <div className="flex justify-center gap-2">
+            <Button size="sm" variant="outline" onClick={() => refetchProject()}>Try Again</Button>
+            <Button size="sm" variant="ghost" asChild><Link href="/projects">Back to Projects</Link></Button>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
   if (!project) return <div className="p-6 text-destructive">Project not found</div>;
 
   const typedProject = project as Project;
@@ -1589,32 +1684,56 @@ export default function ProjectDetail() {
 
   const handleCreatePunch = async () => {
     if (!punchForm.title.trim()) return;
-    await createPunch.mutateAsync({
-      data: {
-        projectId,
-        title: punchForm.title,
-        description: punchForm.description || null,
-        category: punchForm.category as typeof PL_CATEGORIES[number],
-        priority: punchForm.priority as "high" | "medium" | "low",
-        assignedToId: punchForm.assignedToId && punchForm.assignedToId !== "none" ? Number(punchForm.assignedToId) : null,
-        dueDate: punchForm.dueDate || null,
-      },
-    });
-    await qc.invalidateQueries({ queryKey: getListPunchListItemsQueryKey({ projectId }) });
-    setPunchOpen(false);
-    setPunchForm({ title: "", description: "", category: "general", priority: "medium", assignedToId: "none", dueDate: "" });
-    toast({ title: "Punch list item added" });
+    try {
+      await createPunch.mutateAsync({
+        data: {
+          projectId,
+          title: punchForm.title,
+          description: punchForm.description || null,
+          category: punchForm.category as typeof PL_CATEGORIES[number],
+          priority: punchForm.priority as "high" | "medium" | "low",
+          assignedToId: punchForm.assignedToId && punchForm.assignedToId !== "none" ? Number(punchForm.assignedToId) : null,
+          dueDate: punchForm.dueDate || null,
+        },
+      });
+      await qc.invalidateQueries({ queryKey: getListPunchListItemsQueryKey({ projectId }) });
+      setPunchOpen(false);
+      setPunchForm({ title: "", description: "", category: "general", priority: "medium", assignedToId: "none", dueDate: "" });
+      toast({ title: "Punch list item added" });
+    } catch (err: any) {
+      toast({
+        title: "Couldn't add punch item",
+        description: formatFriendlyErrorMessage(err, "Please check the fields and try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   const handlePunchStatus = async (itemId: number, status: string) => {
-    await updatePunch.mutateAsync({ id: itemId, data: { status: status as PunchListItem["status"] } });
-    await qc.invalidateQueries({ queryKey: getListPunchListItemsQueryKey({ projectId }) });
+    try {
+      await updatePunch.mutateAsync({ id: itemId, data: { status: status as PunchListItem["status"] } });
+      await qc.invalidateQueries({ queryKey: getListPunchListItemsQueryKey({ projectId }) });
+    } catch (err: any) {
+      toast({
+        title: "Couldn't update punch item",
+        description: formatFriendlyErrorMessage(err, "Please try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   const handleDeletePunch = async (itemId: number) => {
-    await deletePunch.mutateAsync({ id: itemId });
-    await qc.invalidateQueries({ queryKey: getListPunchListItemsQueryKey({ projectId }) });
-    toast({ title: "Item removed", variant: "destructive" });
+    try {
+      await deletePunch.mutateAsync({ id: itemId });
+      await qc.invalidateQueries({ queryKey: getListPunchListItemsQueryKey({ projectId }) });
+      toast({ title: "Item removed", variant: "destructive" });
+    } catch (err: any) {
+      toast({
+        title: "Couldn't remove punch item",
+        description: formatFriendlyErrorMessage(err, "Please try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   const handleRaBillStatus = async (billId: number, status: string) => {
@@ -1671,21 +1790,37 @@ export default function ProjectDetail() {
   };
 
   const handleDeleteStakeholder = async (shId: number) => {
-    await delStakeholder.mutateAsync({ id: shId });
-    await qc.invalidateQueries({ queryKey: getListStakeholdersQueryKey({ projectId }) });
-    toast({ title: "Stakeholder removed", variant: "destructive" });
+    try {
+      await delStakeholder.mutateAsync({ id: shId });
+      await qc.invalidateQueries({ queryKey: getListStakeholdersQueryKey({ projectId }) });
+      toast({ title: "Stakeholder removed", variant: "destructive" });
+    } catch (err: any) {
+      toast({
+        title: "Couldn't remove stakeholder",
+        description: formatFriendlyErrorMessage(err, "Please try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   const handleApplyTemplate = async () => {
     if (!selectedTemplateId) return;
-    await applyTemplate.mutateAsync({
-      id: parseInt(selectedTemplateId),
-      data: { projectId, startDate: applyStartDate || null },
-    });
-    await qc.invalidateQueries({ queryKey: getListTasksQueryKey({ projectId }) });
-    setApplyOpen(false);
-    setSelectedTemplateId("");
-    toast({ title: "Task template applied" });
+    try {
+      await applyTemplate.mutateAsync({
+        id: parseInt(selectedTemplateId),
+        data: { projectId, startDate: applyStartDate || null },
+      });
+      await qc.invalidateQueries({ queryKey: getListTasksQueryKey({ projectId }) });
+      setApplyOpen(false);
+      setSelectedTemplateId("");
+      toast({ title: "Task template applied" });
+    } catch (err: any) {
+      toast({
+        title: "Couldn't apply template",
+        description: formatFriendlyErrorMessage(err, "Please try again."),
+        variant: "destructive",
+      });
+    }
   };
 
   return (
@@ -2073,6 +2208,26 @@ export default function ProjectDetail() {
                     <p className="text-sm leading-relaxed text-muted-foreground">{typedProject.description || "No description provided."}</p>
                   </CardContent>
                 </Card>
+
+                <OperationalStatusReviewCard
+                  review={(typedProject as any).operationalReview}
+                  onSelectTab={(tab) => setActiveTab(tab)}
+                />
+
+                {!["viewer", "subcontractor", "sales_manager"].includes(role) && (
+                  <MySiteExpenseRequestsCard
+                    projectId={projectId}
+                    compact
+                    maxItems={5}
+                    title="Site Expense Requests"
+                  />
+                )}
+
+                {canSeeBudget && (
+                  <ProjectFinancialComparisonPanel
+                    financials={(typedProject as any).financialSummary}
+                  />
+                )}
 
                 {canSeeBudget && projectBudget.length > 0 && (
                   <div className="grid grid-cols-3 gap-3">
@@ -2560,6 +2715,7 @@ export default function ProjectDetail() {
               {canSeeBudget && (
                 <>
                   <TabsContent value="budget" className="m-0 space-y-4">
+                    <ProjectFinancialComparisonPanel financials={(typedProject as any).financialSummary} />
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       {projectBudget.length > 0 && (
                         <div className="flex gap-4 text-sm">

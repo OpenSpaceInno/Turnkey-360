@@ -52,6 +52,7 @@ export const projectsTable = mysqlTable("projects", {
   budget: decimal("budget", { precision: 14, scale: 2 }),
   contractValue: decimal("contract_value", { precision: 14, scale: 2 }),
   approvedBudget: decimal("approved_budget", { precision: 14, scale: 2 }),
+  overheadPercent: decimal("overhead_percent", { precision: 5, scale: 2 }).notNull().default("10.00"),
   projectManagerId: int("project_manager_id"),
   siteEngineerId: int("site_engineer_id"),
   siteSupervisorId: int("site_supervisor_id"),

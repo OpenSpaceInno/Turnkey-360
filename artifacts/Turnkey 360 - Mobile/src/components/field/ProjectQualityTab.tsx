@@ -44,6 +44,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 
 interface ProjectQualityTabProps {
   projectId: number;
@@ -96,12 +97,11 @@ export function ProjectQualityTab({
   const [tbtNotes, setTbtNotes] = useState("");
 
   // 1. Query Checklists
-  const { data: checklists = [], isLoading: loadingChecklists } = useQuery<any[]>({
+  const { data: checklists = [], isLoading: loadingChecklists, isError: isQualityError, error: qualityError, refetch: refetchChecklists } = useQuery<any[]>({
     queryKey: ["quality_checklists", projectId],
     queryFn: async () => {
       const res = await fetch(`/api/quality/checklists?projectId=${projectId}`, { credentials: "include" });
-      if (!res.ok) throw new Error("Failed to load checklists");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -117,8 +117,7 @@ export function ProjectQualityTab({
       const res = await fetch(`/api/quality/hold-points?projectId=${projectId}&stage=${projectStage}`, {
         credentials: "include",
       });
-      if (!res.ok) throw new Error("Failed to load hold points");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -127,8 +126,7 @@ export function ProjectQualityTab({
     queryKey: ["quality_ncrs", projectId],
     queryFn: async () => {
       const res = await fetch(`/api/quality/ncr?projectId=${projectId}`, { credentials: "include" });
-      if (!res.ok) throw new Error("Failed to load NCRs");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -137,8 +135,7 @@ export function ProjectQualityTab({
     queryKey: ["safety_briefings", projectId],
     queryFn: async () => {
       const res = await fetch(`/api/quality/safety-briefings?projectId=${projectId}`, { credentials: "include" });
-      if (!res.ok) throw new Error("Failed to load safety briefings");
-      return res.json();
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -269,7 +266,7 @@ export function ProjectQualityTab({
         }),
       });
 
-      if (!res.ok) throw new Error("Failed to log toolbox talk");
+      await parseJsonResponseSafely(res);
 
       toast({
         title: "Toolbox Talk (TBT) Briefing Logged",
@@ -280,7 +277,11 @@ export function ProjectQualityTab({
       setTbtModalOpen(false);
       setTbtNotes("");
     } catch (err: any) {
-      toast({ title: "Error", description: err.message, variant: "destructive" });
+      toast({
+        title: "Couldn't log safety talk",
+        description: formatFriendlyErrorMessage(err, "Please check the fields and try again."),
+        variant: "destructive",
+      });
     }
   };
 
@@ -292,6 +293,12 @@ export function ProjectQualityTab({
 
   return (
     <div className="space-y-4">
+      {isQualityError && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 flex items-center justify-between gap-2 text-xs text-destructive">
+          <span>{formatFriendlyErrorMessage(qualityError, "Unable to load quality inspection checklists right now.")}</span>
+          <Button size="sm" variant="outline" onClick={() => refetchChecklists()}>Retry</Button>
+        </div>
+      )}
       {/* ── 1. Hold-Point Stage Gate Banner ── */}
       {holdPointStatus && (
         <Card

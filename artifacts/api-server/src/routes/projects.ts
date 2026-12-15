@@ -47,15 +47,17 @@ import {
   isProjectVisibleToUser,
 } from "../lib/project-visibility";
 import { emitWorkflowEvent, recomputeProjectProgress } from "../lib/workflow-events";
+import { refreshClientsForProject } from "./events";
 import { insertReturning, updateReturning } from "../lib/db-helpers";
-import { requireParamId, toDateOnlyOrNull, toDecimalStringOrNull } from "../lib/request-helpers";
+import { parseOptionalPositiveIntQuery, requireParamId, toDateOnlyOrNull, toDecimalStringOrNull } from "../lib/request-helpers";
+import { computeProjectFinancialSnapshots, computeProjectReviewSnapshots } from "../lib/project-financials";
 
 export { parseLeadershipAssignments, isProjectVisibleToUser };
 
 const router: IRouter = Router();
 
 const fProj = (r: Record<string, unknown>) =>
-  numKeys(r, ["budget", "contractValue", "approvedBudget", "pettyCashFloat"]);
+  numKeys(r, ["budget", "contractValue", "approvedBudget", "overheadPercent", "pettyCashFloat"]);
 const fBudget = (r: Record<string, unknown>) =>
   numKeys(r, ["budgeted", "actual", "committed"]);
 const fRa = (r: Record<string, unknown>) =>
@@ -69,7 +71,7 @@ const fRa = (r: Record<string, unknown>) =>
     "workCompletionPercent",
   ]);
 
-const CAN_VIEW_PROJECT_BUDGET = ["admin", "accountant", "project_manager"];
+const CAN_VIEW_PROJECT_BUDGET = ["admin", "super_admin", "accountant", "project_manager"];
 
 export async function getUserScope(
   req: Request,
@@ -78,7 +80,7 @@ export async function getUserScope(
   const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
   const tenantId = Number(me?.tenantId) || 1;
   const role = me?.activeRole || "viewer";
-  const isAdmin = role === "admin";
+  const isAdmin = role === "admin" || role === "super_admin";
   const isOrgWide = isAdmin || orgWideRoles.includes(role);
   if (isOrgWide) {
     return { me, tenantId, isAdmin, isOrgWide: true, visibleProjectIds: null as Set<number> | null };
@@ -140,14 +142,20 @@ router.get("/projects", async (req, res): Promise<void> => {
 
   const forceAssigned = req.query.assignedOnly === "true" || req.query.assignedToMe === "true";
 
-  const list = rows
-    .filter((r) => isProjectVisibleToUser(r, me, forceAssigned))
+  const visibleRows = rows.filter((r) => isProjectVisibleToUser(r, me, forceAssigned));
+  const [financialMap, reviewMap] = await Promise.all([
+    canSeeBudget ? computeProjectFinancialSnapshots(visibleRows) : Promise.resolve(new Map()),
+    computeProjectReviewSnapshots(visibleRows.map((r) => Number(r.id))),
+  ]);
+
+  const list = visibleRows
     .map((r) => {
       const formatted = fProj(r);
       if (!canSeeBudget) {
         formatted.budget = null;
         formatted.contractValue = null;
         formatted.approvedBudget = null;
+        formatted.overheadPercent = null;
       }
       const customMap = parseLeadershipAssignments(r.leadershipAssignments);
       const isAssigned = (
@@ -168,6 +176,8 @@ router.get("/projects", async (req, res): Promise<void> => {
         ...formatted,
         leadershipAssignments: customMap,
         isAssigned,
+        financialSummary: canSeeBudget ? financialMap.get(Number(r.id)) || null : null,
+        operationalReview: reviewMap.get(Number(r.id)) || null,
         projectManager: r.projectManagerId ? userMap.get(r.projectManagerId as number) || null : null,
         siteEngineer: r.siteEngineerId ? userMap.get(r.siteEngineerId as number) || null : null,
         siteSupervisor: r.siteSupervisorId ? userMap.get(r.siteSupervisorId as number) || null : null,
@@ -238,6 +248,7 @@ router.post("/projects", async (req, res): Promise<void> => {
       budget: toDecimalStringOrNull(b.budget) ?? toDecimalStringOrNull(b.approvedBudget),
       contractValue: toDecimalStringOrNull(b.contractValue) ?? toDecimalStringOrNull(b.budget),
       approvedBudget: toDecimalStringOrNull(b.approvedBudget) ?? toDecimalStringOrNull(b.budget),
+      overheadPercent: toDecimalStringOrNull(b.overheadPercent) ?? "10.00",
       pettyCashFloat: defaultFloat,
       projectManagerId: parseId(b.projectManagerId),
       siteEngineerId: parseId(b.siteEngineerId),
@@ -259,6 +270,23 @@ router.post("/projects", async (req, res): Promise<void> => {
       teamSize: b.teamSize != null && b.teamSize !== "" ? Number(b.teamSize) : null,
       createdById: me.id,
     });
+  if (p) {
+    refreshClientsForProject(p);
+    await emitWorkflowEvent({
+      type: "project_created",
+      tenantId,
+      projectId: p.id,
+      actorId: me.id,
+      targetRoles: ["admin", "project_manager", "engineer", "procurement_officer", "accountant"],
+      entityType: "project",
+      entityId: p.id,
+      title: `New Project Created: ${p.name}`,
+      message: `${p.name} has been initialized by ${me.name}.`,
+      link: `/projects/${p.id}`,
+      auditActivity: `Created project '${p.name}' (#${p.id})`,
+      payload: { id: p.id, status: p.status },
+    });
+  }
   res.status(201).json(fProj(p!));
 });
 
@@ -320,7 +348,13 @@ router.get("/projects/:id", async (req, res): Promise<void> => {
     formattedProj.budget = null;
     formattedProj.contractValue = null;
     formattedProj.approvedBudget = null;
+    formattedProj.overheadPercent = null;
   }
+
+  const [financialMap, reviewMap] = await Promise.all([
+    canSeeBudget ? computeProjectFinancialSnapshots([p]) : Promise.resolve(new Map()),
+    computeProjectReviewSnapshots([id]),
+  ]);
 
   const customMap = parseLeadershipAssignments(p.leadershipAssignments);
   const leadershipTeam: Record<string, any> = {};
@@ -332,6 +366,8 @@ router.get("/projects/:id", async (req, res): Promise<void> => {
     ...formattedProj,
     leadershipAssignments: customMap,
     leadershipTeam,
+    financialSummary: canSeeBudget ? financialMap.get(id) || null : null,
+    operationalReview: reviewMap.get(id) || null,
     projectManager: p.projectManagerId ? userMap.get(p.projectManagerId) || null : null,
     siteEngineer: p.siteEngineerId ? userMap.get(p.siteEngineerId) || null : null,
     siteSupervisor: p.siteSupervisorId ? userMap.get(p.siteSupervisorId) || null : null,
@@ -394,6 +430,44 @@ router.get("/projects/:id/stats", async (req, res): Promise<void> => {
     progress: p.progress || 0,
     openIssues,
     health: openIssues > 5 ? "at_risk" : totalActual > (totalBudgeted || Number(p.budget || 0)) ? "warning" : "good",
+  });
+});
+
+router.get("/projects/:id/financial-review", async (req, res): Promise<void> => {
+  const id = requireParamId(req, res);
+  if (id === null) return;
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const tenantId = Number(me?.tenantId) || 1;
+  const role = me?.activeRole || "viewer";
+  const canSeeBudget = CAN_VIEW_PROJECT_BUDGET.includes(role) || role.includes("project_manager");
+
+  const [p] = await db.select().from(projectsTable).where(eq(projectsTable.id, id));
+  if (!p) {
+    res.status(404).json({ error: "Project not found" });
+    return;
+  }
+  if (Number(p.tenantId) !== tenantId) {
+    res.status(403).json({ error: `Cross-tenant access denied for project #${id}` });
+    return;
+  }
+  if (!isProjectVisibleToUser(p, me)) {
+    res.status(403).json({ error: `Access denied. Project #${id} is not assigned to your active role.` });
+    return;
+  }
+  if (!canSeeBudget) {
+    res.status(403).json({ error: "Financial & overhead comparison is restricted to Project Owners, Admins, PMs, and Accountants." });
+    return;
+  }
+
+  const [financialMap, reviewMap] = await Promise.all([
+    computeProjectFinancialSnapshots([p]),
+    computeProjectReviewSnapshots([id]),
+  ]);
+
+  res.json({
+    project: fProj(p),
+    financialSummary: financialMap.get(id) || null,
+    operationalReview: reviewMap.get(id) || null,
   });
 });
 
@@ -496,6 +570,7 @@ router.patch("/projects/:id", async (req, res): Promise<void> => {
     (b.budget !== undefined ||
       b.contractValue !== undefined ||
       b.approvedBudget !== undefined ||
+      b.overheadPercent !== undefined ||
       b.pettyCashFloat !== undefined ||
       b.projectManagerId !== undefined ||
       b.accountantId !== undefined)
@@ -539,6 +614,14 @@ router.patch("/projects/:id", async (req, res): Promise<void> => {
     update.contractValue = b.contractValue == null || b.contractValue === "" ? null : String(b.contractValue);
   if (b.approvedBudget !== undefined)
     update.approvedBudget = b.approvedBudget == null || b.approvedBudget === "" ? null : String(b.approvedBudget);
+  if (b.overheadPercent !== undefined && b.overheadPercent !== null && b.overheadPercent !== "") {
+    const ohNum = Number(b.overheadPercent);
+    if (!Number.isFinite(ohNum) || ohNum < 0 || ohNum > 100) {
+      res.status(400).json({ error: "Overhead percentage must be between 0 and 100." });
+      return;
+    }
+    update.overheadPercent = ohNum.toFixed(2);
+  }
   if (b.pettyCashFloat !== undefined)
     update.pettyCashFloat = b.pettyCashFloat == null || b.pettyCashFloat === "" ? null : String(b.pettyCashFloat);
   if (b.siteLat !== undefined)
@@ -558,6 +641,21 @@ router.patch("/projects/:id", async (req, res): Promise<void> => {
     res.status(404).json({ error: "Not found" });
     return;
   }
+  refreshClientsForProject(p);
+  await emitWorkflowEvent({
+    type: "project_updated",
+    tenantId: Number(p.tenantId) || 1,
+    projectId: p.id,
+    actorId: me.id,
+    targetRoles: ["admin", "project_manager", "engineer", "procurement_officer", "accountant"],
+    entityType: "project",
+    entityId: p.id,
+    title: b.status && b.status !== existing.status ? `Project Status Updated: ${p.name}` : undefined,
+    message: b.status && b.status !== existing.status ? `${p.name} moved to ${String(p.status).toUpperCase()} by ${me.name}.` : undefined,
+    link: `/projects/${p.id}`,
+    auditActivity: `Updated project #${p.id} (${Object.keys(update).join(", ")})`,
+    payload: { id: p.id, status: p.status, progress: p.progress },
+  });
   res.json(fProj(p));
 });
 
@@ -631,9 +729,8 @@ router.delete("/projects/:id", async (req, res): Promise<void> => {
 router.get("/tasks", async (req, res): Promise<void> => {
   const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
   const isAdmin = (me?.activeRole || "viewer") === "admin";
-  const projectId = req.query.projectId
-    ? parseInt(req.query.projectId as string, 10)
-    : null;
+  const projectId = parseOptionalPositiveIntQuery(req, res, "projectId");
+  if (projectId === null) return;
 
   if (projectId) {
     const [proj] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
@@ -780,6 +877,16 @@ router.delete(
   if (!(await ensureProjectAccess(req, res, existing.projectId))) return;
   await db.delete(tasksTable).where(eq(tasksTable.id, id));
   await recomputeProjectProgress(existing.projectId);
+  const me = await resolveRequestUser(req);
+  await emitWorkflowEvent({
+    type: "task_updated",
+    projectId: existing.projectId,
+    actorId: me.id,
+    entityType: "task",
+    entityId: id,
+    auditActivity: `Deleted task '${existing.title}'`,
+    payload: { taskId: id, deleted: true },
+  });
   res.sendStatus(204);
 });
 
@@ -787,9 +894,8 @@ router.delete(
 router.get("/punch-list-items", async (req, res): Promise<void> => {
   const me = await resolveRequestUser(req);
   const isAdmin = me?.activeRole === "admin";
-  const projectId = req.query.projectId
-    ? parseInt(req.query.projectId as string, 10)
-    : null;
+  const projectId = parseOptionalPositiveIntQuery(req, res, "projectId");
+  if (projectId === null) return;
 
   const tenantId = Number(me?.tenantId) || 1;
   if (projectId) {
@@ -929,6 +1035,15 @@ router.delete(
   if (!existing) { res.sendStatus(204); return; }
   if (!(await ensureProjectAccess(req, res, existing.projectId))) return;
   await db.delete(punchListItemsTable).where(eq(punchListItemsTable.id, id));
+  await emitWorkflowEvent({
+    type: "punch_item_updated",
+    projectId: existing.projectId,
+    actorId: (await resolveRequestUser(req)).id,
+    entityType: "punch_item",
+    entityId: id,
+    auditActivity: `Deleted punch item #${id}`,
+    payload: { id, deleted: true },
+  });
   res.sendStatus(204);
 });
 
@@ -972,6 +1087,15 @@ router.post("/projects/:projectId/budget", async (req, res): Promise<void> => {
       actual: String(b.actual ?? 0),
       committed: String(b.committed ?? 0),
     });
+  await emitWorkflowEvent({
+    type: "budget_updated",
+    projectId: pid,
+    actorId: me.id,
+    entityType: "budget_item",
+    entityId: item!.id,
+    auditActivity: `Added budget item ${item!.costCode} (${item!.description})`,
+    payload: { id: item!.id },
+  });
   res.status(201).json(fBudget(item!));
 });
 
@@ -988,6 +1112,15 @@ router.delete("/budget-items/:id", async (req, res): Promise<void> => {
   if (!existing) { res.sendStatus(204); return; }
   if (!(await ensureProjectAccess(req, res, existing.projectId))) return;
   await db.delete(budgetItemsTable).where(eq(budgetItemsTable.id, id));
+  await emitWorkflowEvent({
+    type: "budget_updated",
+    projectId: existing.projectId,
+    actorId: me.id,
+    entityType: "budget_item",
+    entityId: id,
+    auditActivity: `Deleted budget item #${id}`,
+    payload: { id, deleted: true },
+  });
   res.sendStatus(204);
 });
 
@@ -1016,14 +1149,22 @@ router.patch("/budget-items/:id", async (req, res): Promise<void> => {
     return;
   }
   const [item] = await updateReturning(db, budgetItemsTable, eq(budgetItemsTable.id, id), update);
+  await emitWorkflowEvent({
+    type: "budget_updated",
+    projectId: existing.projectId,
+    actorId: me.id,
+    entityType: "budget_item",
+    entityId: id,
+    auditActivity: `Updated budget item #${id}`,
+    payload: { id },
+  });
   res.json(fBudget(item!));
 });
 
 router.get("/stakeholders", async (req, res): Promise<void> => {
   const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin"]);
-  const projectId = req.query.projectId
-    ? parseInt(req.query.projectId as string, 10)
-    : null;
+  const projectId = parseOptionalPositiveIntQuery(req, res, "projectId");
+  if (projectId === null) return;
   if (projectId && !isOrgWide && !visibleProjectIds?.has(projectId)) {
     res.json([]);
     return;

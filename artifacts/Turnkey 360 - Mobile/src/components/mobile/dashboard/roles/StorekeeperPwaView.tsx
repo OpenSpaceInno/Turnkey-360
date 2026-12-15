@@ -8,6 +8,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { PwaKpiGrid, PwaKpiItem } from "../PwaKpiGrid";
 import { PwaActionRequiredList, PwaActionItem } from "../PwaActionRequiredList";
+import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
 import { NoProjectAssignedCard } from "@/components/mobile/NoProjectAssignedCard";
 import { Link, useLocation } from "wouter";
 import { useToast } from "@/hooks/use-toast";
@@ -337,6 +338,13 @@ export function StorekeeperPwaView({
         </div>
         <PwaActionRequiredList title="Action Required" items={actionItems.slice(0, 3)} />
       </div>
+
+      <MySiteExpenseRequestsCard
+        projectId={projectId}
+        compact
+        maxItems={3}
+        title="My Store Expense Requests"
+      />
 
       {/* Receive GRN Modal */}
       <Dialog open={receiveModalOpen} onOpenChange={setReceiveModalOpen}>

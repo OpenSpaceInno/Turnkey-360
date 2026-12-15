@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { RefreshCw, CheckCircle2, ShieldCheck } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
-import { parseJsonResponseSafely } from "@/lib/authFetch";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { cn } from "@/lib/utils";
 
@@ -48,12 +48,13 @@ export default function ApprovalsPage() {
   const {
     data: summary,
     isLoading: summaryLoading,
+    isError: isSummaryError,
+    error: summaryError,
     refetch: refetchSummary,
   } = useQuery({
     queryKey: ["approvals_summary"],
     queryFn: async () => {
       const res = await fetch("/api/approvals/summary", { credentials: "include" });
-      if (!res.ok) return null;
       return parseJsonResponseSafely(res);
     },
     enabled: canApprove,
@@ -206,7 +207,18 @@ export default function ApprovalsPage() {
             })}
           </div>
 
-          {isLoading ? (
+          {isSummaryError ? (
+            <Card className="border-destructive/40 bg-destructive/5">
+              <CardContent className="p-6 text-center space-y-3">
+                <p className="text-sm font-medium text-destructive">
+                  {formatFriendlyErrorMessage(summaryError, "Unable to load pending approvals right now.")}
+                </p>
+                <Button size="sm" variant="outline" onClick={() => refetchSummary()}>
+                  Try Again
+                </Button>
+              </CardContent>
+            </Card>
+          ) : isLoading ? (
             <div className="p-12 text-center text-sm text-muted-foreground">
               Loading pending approvals...
             </div>

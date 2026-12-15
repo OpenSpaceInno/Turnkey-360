@@ -9,10 +9,11 @@ import {
   usersTable,
 } from "@workspace/db";
 import { authenticateUser, requireRole, resolveRequestUser } from "../lib/auth-middleware";
-import { broadcastEvent } from "./events";
+import { emitWorkflowEvent } from "../lib/workflow-events";
 import { ensureProjectAccess, getUserScope } from "./projects";
 import { insertReturning, updateReturning } from "../lib/db-helpers";
 import { assertSameTenant } from "../lib/request-helpers";
+import { sendRouteError } from "../lib/error-handler";
 
 const router = Router();
 
@@ -158,17 +159,19 @@ router.post("/workers", authenticateUser, async (req: Request, res: Response): P
         createdById: user?.id || null,
       });
 
-    broadcastEvent(
-      "worker_registered",
-      created,
-      req.body?.projectId
-        ? { tenantId, projectId: Number(req.body.projectId) }
-        : { tenantId, userId: user?.id },
-    );
+    await emitWorkflowEvent({
+      type: "worker_registered",
+      projectId: req.body?.projectId ? Number(req.body.projectId) : null,
+      actorId: user?.id ?? null,
+      targetUserIds: [user?.id],
+      entityType: "worker",
+      entityId: created.id,
+      auditActivity: `Registered worker ${created.name} (${created.trade})`,
+      payload: created,
+    });
     res.status(201).json(created);
   } catch (err: any) {
-    console.error("POST /workers error:", err);
-    res.status(500).json({ error: err.message || "Failed to register worker" });
+    sendRouteError(res, err, "POST /workers", "Failed to register worker");
   }
 });
 
@@ -246,10 +249,19 @@ router.patch("/workers/:id", authenticateUser, async (req: Request, res: Respons
       return;
     }
 
+    await emitWorkflowEvent({
+      type: "muster_roll_updated",
+      projectId: null,
+      actorId: user?.id ?? null,
+      targetRoles: ["project_manager", "engineer", "supervisor"],
+      entityType: "worker",
+      entityId: updated.id,
+      auditActivity: `Updated worker ${updated.name} (${updated.status})`,
+      payload: updated,
+    });
     res.json(updated);
   } catch (err: any) {
-    console.error("PATCH /workers/:id error:", err);
-    res.status(500).json({ error: err.message || "Failed to update worker" });
+    sendRouteError(res, err, "PATCH /workers/:id", "Failed to update worker");
   }
 });
 
@@ -406,12 +418,27 @@ router.post(
       }
     }
 
-    broadcastEvent("muster_roll_updated", { tenantId, projectId: Number(projectId), date, count: insertedOrUpdated.length }, { tenantId, projectId: Number(projectId) });
-    broadcastEvent("performance_updated", { tenantId, projectId: Number(projectId), trigger: "muster_roll_updated" }, { tenantId, projectId: Number(projectId) });
+    await emitWorkflowEvent({
+      type: "muster_roll_updated",
+      projectId: Number(projectId),
+      actorId: user?.id ?? null,
+      targetRoles: ["project_manager", "engineer", "accountant"],
+      entityType: "attendance",
+      entityId: Number(projectId),
+      auditActivity: `Updated muster roll (${insertedOrUpdated.length} records on ${date})`,
+      payload: { tenantId, projectId: Number(projectId), date, count: insertedOrUpdated.length },
+    });
+    await emitWorkflowEvent({
+      type: "performance_updated",
+      projectId: Number(projectId),
+      actorId: user?.id ?? null,
+      entityType: "attendance",
+      entityId: Number(projectId),
+      payload: { tenantId, projectId: Number(projectId), trigger: "muster_roll_updated" },
+    });
     res.json({ success: true, count: insertedOrUpdated.length, records: insertedOrUpdated });
   } catch (err: any) {
-    console.error("POST /workers/attendance/bulk error:", err);
-    res.status(500).json({ error: err.message || "Failed to update attendance" });
+    sendRouteError(res, err, "POST /workers/attendance/bulk", "Failed to update attendance");
   }
 });
 
@@ -426,8 +453,12 @@ router.get("/workers/muster-roll", authenticateUser, async (req: Request, res: R
     const month = req.query.month ? Number(req.query.month) : new Date().getMonth() + 1; // 1-12
     const year = req.query.year ? Number(req.query.year) : new Date().getFullYear();
 
-    if (!projectId) {
-      res.status(400).json({ error: "projectId is required" });
+    if (!projectId || !Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: "Please select a valid project." });
+      return;
+    }
+    if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(year) || year < 2000 || year > 2100) {
+      res.status(400).json({ error: "Please provide a valid month (1-12) and year." });
       return;
     }
 

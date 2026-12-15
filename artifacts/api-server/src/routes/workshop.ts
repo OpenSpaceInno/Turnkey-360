@@ -4,6 +4,7 @@ import { db, workshopProductionOrdersTable, projectsTable } from "@workspace/db"
 import { requirePermission, resolveRequestUser } from "../lib/auth-middleware";
 import { insertReturning, updateReturning, deleteReturning } from "../lib/db-helpers";
 import { assertSameTenant, requireParamId, toDateOnlyOrNull } from "../lib/request-helpers";
+import { emitWorkflowEvent } from "../lib/workflow-events";
 import { ensureProjectAccess } from "./projects";
 
 const router: IRouter = Router();
@@ -69,6 +70,21 @@ router.post(
       notes: b.notes ? String(b.notes) : null,
     });
 
+    await emitWorkflowEvent({
+      type: "workshop_updated",
+      tenantId,
+      projectId: created.projectId,
+      actorId: me.id,
+      targetRoles: ["admin", "project_manager", "engineer", "storekeeper"],
+      entityType: "workshop_order",
+      entityId: created.id,
+      title: `Workshop Order Queued: ${created.orderNumber}`,
+      message: `${created.title} (Qty ${created.quantity}) added to fabrication queue.`,
+      link: `/workshop`,
+      auditActivity: `Created workshop order ${created.orderNumber}`,
+      payload: { id: created.id, status: created.status },
+    });
+
     res.status(201).json(created);
   },
 );
@@ -114,6 +130,20 @@ router.patch(
       and(eq(workshopProductionOrdersTable.id, id), eq(workshopProductionOrdersTable.tenantId, me.tenantId)),
       updates,
     );
+    await emitWorkflowEvent({
+      type: "workshop_updated",
+      tenantId: me.tenantId,
+      projectId: existing.projectId,
+      actorId: me.id,
+      targetRoles: ["admin", "project_manager", "engineer", "storekeeper"],
+      entityType: "workshop_order",
+      entityId: id,
+      title: b.status ? `Workshop Order ${String(b.status).toUpperCase()}: ${existing.orderNumber}` : undefined,
+      message: b.status ? `${existing.title} moved to ${String(b.status).replace(/_/g, " ")}.` : undefined,
+      link: `/workshop`,
+      auditActivity: `Updated workshop order ${existing.orderNumber}`,
+      payload: { id, status: updated?.status || existing.status },
+    });
     res.json(updated);
   },
 );

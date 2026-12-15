@@ -92,6 +92,7 @@ import { NoProjectAssignedCard } from "@/components/mobile/NoProjectAssignedCard
 import { StepDprWizardModal } from "@/components/field/StepDprWizardModal";
 import { QuickPunchDialog } from "@/components/field/QuickPunchDialog";
 import { QuickMaterialRequestDialog } from "@/components/field/QuickMaterialRequestDialog";
+import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 import { QuickRichNoteDialog } from "@/components/field/QuickRichNoteDialog";
 import { Link, useLocation } from "wouter";
@@ -517,6 +518,13 @@ export function SiteEngineerPwaView({
           </Button>
         </div>
       )}
+
+      <MySiteExpenseRequestsCard
+        projectId={projectId}
+        compact
+        maxItems={3}
+        title="My Site Expense Requests"
+      />
 
       {/* Modals wired strictly to assigned projectId */}
       <StepDprWizardModal

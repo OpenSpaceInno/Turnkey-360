@@ -7,6 +7,7 @@ import { emitWorkflowEvent } from "../lib/workflow-events";
 import { ensureProjectAccess } from "./projects";
 import { requireParamId, parseFiniteNumber } from "../lib/request-helpers";
 import { deleteReturning, insertReturning, updateReturning } from "../lib/db-helpers";
+import { sendRouteError } from "../lib/error-handler";
 
 const router = Router();
 
@@ -33,8 +34,7 @@ router.get("/drawings/:documentId/pins", authenticateUser, async (req: Request, 
 
     res.json(pins);
   } catch (err: any) {
-    console.error("GET /drawings/:documentId/pins error:", err);
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "GET /drawings/:documentId/pins", "Unable to load drawing pins.");
   }
 });
 
@@ -154,8 +154,7 @@ router.post("/drawings/:documentId/pins", authenticateUser, requireRole(["admin"
 
     res.status(201).json({ pin, punch });
   } catch (err: any) {
-    console.error("POST /drawings/:documentId/pins error:", err);
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "POST /drawings/:documentId/pins", "Unable to pin snag on drawing.");
   }
 });
 
@@ -185,11 +184,10 @@ router.patch("/drawing-pins/:pinId", authenticateUser, requireRole(["admin", "pr
 
     const [updated] = await updateReturning(db, drawingPunchPinsTable, eq(drawingPunchPinsTable.id, pinId), updateData);
 
-    broadcastEvent("punch_pin_moved", updated, { projectId: existing.projectId });
+    broadcastEvent("punch_pin_moved", updated, { projectId: existing.projectId, tenantId: existing.tenantId ?? 1 });
     res.json(updated);
   } catch (err: any) {
-    console.error("PATCH /drawing-pins/:pinId error:", err);
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "PATCH /drawing-pins/:pinId", "Unable to move drawing pin.");
   }
 });
 
@@ -207,11 +205,10 @@ router.delete("/drawing-pins/:pinId", authenticateUser, requireRole(["admin", "p
 
     const [deleted] = await deleteReturning(db, drawingPunchPinsTable, eq(drawingPunchPinsTable.id, pinId));
 
-    broadcastEvent("punch_pin_deleted", { pinId, projectId: existing.projectId }, { projectId: existing.projectId });
+    broadcastEvent("punch_pin_deleted", { pinId, projectId: existing.projectId, tenantId: existing.tenantId ?? 1 }, { projectId: existing.projectId, tenantId: existing.tenantId ?? 1 });
     res.json({ success: true, deletedPinId: pinId });
   } catch (err: any) {
-    console.error("DELETE /drawing-pins/:pinId error:", err);
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "DELETE /drawing-pins/:pinId", "Unable to delete drawing pin.");
   }
 });
 

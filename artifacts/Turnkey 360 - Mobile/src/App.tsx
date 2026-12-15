@@ -1,8 +1,9 @@
 import { Component, type ErrorInfo, type ReactNode, useEffect } from "react";
 import { Capacitor } from "@capacitor/core";
 import { Switch, Route, Router as WouterRouter, useLocation } from "wouter";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MutationCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ShieldAlert } from "lucide-react";
+import { toast } from "@/hooks/use-toast";
 import { useGetCurrentUser } from "@workspace/api-client-react";
 import { getEffectivePermissions, isRouteAllowedForRole } from "@/lib/role-navigation";
 import { attachOfflineQueryPersistence } from "@/lib/offlineCache";
@@ -48,6 +49,7 @@ import LeadDetail from "@/pages/leads/[id]";
 import ProjectDetail from "@/pages/projects/[id]";
 import TaskTemplates from "@/pages/task-templates/index";
 import Finance from "@/pages/finance/index";
+import SiteExpensesPage from "@/pages/site-expenses/index";
 import ClientARPage from "@/pages/finance/client-ar";
 import VendorAPPage from "@/pages/finance/vendor-ap";
 import Procurement from "@/pages/procurement/index";
@@ -67,6 +69,18 @@ import SuperAdminDashboardPage from "@/pages/super-admin/index";
 import WorkshopProductionPage from "@/pages/workshop";
 
 const queryClient = new QueryClient({
+  mutationCache: new MutationCache({
+    onError: (error, _variables, _context, mutation) => {
+      // Safety net for any mutation that lacks a local onError handler
+      if (!mutation.options.onError) {
+        toast({
+          title: "Action Could Not Be Completed",
+          description: formatFriendlyErrorMessage(error, "Please verify your details and try again."),
+          variant: "destructive",
+        });
+      }
+    },
+  }),
   defaultOptions: {
     queries: {
       networkMode: "offlineFirst",
@@ -388,6 +402,9 @@ function Router() {
                   mobileProps={{ defaultTab: "overview" }}
                 />
               )}
+            </Route>
+            <Route path="/site-expenses">
+              {() => <ProtectedRoute component={SiteExpensesPage} />}
             </Route>
             <Route path="/procurement/orders">
               {() => (

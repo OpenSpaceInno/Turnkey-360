@@ -23,6 +23,7 @@ import { assertTransition, parsePositiveIntId, requireParamId, toDateOnlyOrNull 
 import { emitWorkflowEvent } from "../lib/workflow-events";
 import { insertReturning, updateReturning } from "../lib/db-helpers";
 import { formatTenantMoney } from "../lib/transforms";
+import { sendRouteError } from "../lib/error-handler";
 
 const router = Router();
 
@@ -86,7 +87,8 @@ router.get("/client-portal/dashboard", authenticateUser, async (req: Request, re
 
     // Commercial Masking: Client contract value & progressive billing
     // Note: NEVER expose internal cost budgets, buy rates, or profit margins to clients!
-    const contractValue = Number(project.contractValue || project.budget || 0);
+    // Note: projectsTable.contractValue already includes client-approved variation orders
+    const revisedContractValue = Number(project.contractValue || project.budget || 0);
 
     // Variation orders approved
     const approvedVos = await db
@@ -100,7 +102,7 @@ router.get("/client-portal/dashboard", authenticateUser, async (req: Request, re
       );
 
     const approvedVariationsValue = approvedVos.reduce((sum, v) => sum + Number(v.totalAmount || 0), 0);
-    const revisedContractValue = contractValue + approvedVariationsValue;
+    const contractValue = Math.max(0, revisedContractValue - approvedVariationsValue);
 
     // Certified RA Bills
     const raBills = await db
@@ -290,7 +292,6 @@ router.post(
         submittedById: user?.id || null,
       });
 
-    broadcastEvent("client_material_submitted", created, { projectId: Number(projectId) });
     await emitWorkflowEvent({
       type: "client_material_submitted",
       projectId: Number(projectId),
@@ -306,8 +307,7 @@ router.post(
     });
     res.status(201).json(created);
   } catch (err: any) {
-    console.error("POST /client-portal/materials error:", err);
-    res.status(500).json({ error: err.message || "Failed to submit material sample" });
+    sendRouteError(res, err, "POST /client-portal/materials", "Failed to submit material sample");
   }
 });
 
@@ -347,7 +347,6 @@ router.patch(
         clientActionAt: new Date(),
       });
 
-    broadcastEvent("client_material_actioned", updated, { projectId: updated.projectId });
     await emitWorkflowEvent({
       type: "client_material_actioned",
       projectId: updated.projectId,
@@ -364,8 +363,7 @@ router.patch(
     });
     res.json(updated);
   } catch (err: any) {
-    console.error("PATCH /client-portal/materials/:id/action error:", err);
-    res.status(500).json({ error: err.message || "Failed to update material approval action" });
+    sendRouteError(res, err, "PATCH /client-portal/materials/:id/action", "Failed to update material approval action");
   }
 });
 
@@ -431,8 +429,7 @@ router.post(
 
     res.status(201).json(created);
   } catch (err: any) {
-    console.error("POST /client-portal/handover error:", err);
-    res.status(500).json({ error: err.message || "Failed to add handover document" });
+    sendRouteError(res, err, "POST /client-portal/handover", "Failed to add handover document");
   }
 });
 
@@ -531,8 +528,7 @@ router.post(
     });
     res.status(201).json(created);
   } catch (err: any) {
-    console.error("POST /client-portal/rfis error:", err);
-    res.status(500).json({ error: err.message || "Failed to submit client RFI" });
+    sendRouteError(res, err, "POST /client-portal/rfis", "Failed to submit client RFI");
   }
 });
 
@@ -694,8 +690,7 @@ router.post(
     });
     res.status(201).json(created);
   } catch (err: any) {
-    console.error("POST /client-portal/dlp-defects error:", err);
-    res.status(500).json({ error: err.message || "Failed to log DLP defect" });
+    sendRouteError(res, err, "POST /client-portal/dlp-defects", "Failed to log DLP defect");
   }
 });
 

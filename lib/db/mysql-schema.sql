@@ -752,6 +752,7 @@ CREATE TABLE IF NOT EXISTS `projects` (
   `budget` DECIMAL(14,2),
   `contract_value` DECIMAL(14,2),
   `approved_budget` DECIMAL(14,2),
+  `overhead_percent` DECIMAL(5,2) NOT NULL DEFAULT 10.00,
   `project_manager_id` INT,
   `site_engineer_id` INT,
   `site_supervisor_id` INT,

@@ -25,6 +25,30 @@ export function requireParamId(req: Request, res: Response, paramName = "id"): n
 }
 
 /**
+ * Parse an optional positive integer query parameter (e.g. ?projectId=12).
+ * Returns:
+ * - `undefined` when omitted or blank
+ * - `number` when valid positive integer
+ * - `null` (and sends HTTP 400) when non-empty and invalid
+ */
+export function parseOptionalPositiveIntQuery(
+  req: Request,
+  res: Response,
+  queryKey = "projectId",
+): number | undefined | null {
+  const raw = req.query?.[queryKey];
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return undefined;
+  }
+  const parsed = parsePositiveIntId(raw);
+  if (parsed === null) {
+    res.status(400).json({ error: `Invalid ${queryKey} filter. Please provide a valid numeric ID.` });
+    return null;
+  }
+  return parsed;
+}
+
+/**
  * Safely parse a finite numeric input, returning fallback when invalid.
  */
 export function parseFiniteNumber(raw: unknown, fallback = 0): number {

@@ -6,6 +6,7 @@ import { authenticateUser, requireRole, resolveRequestUser } from "../lib/auth-m
 import { ensureProjectAccess } from "./projects";
 import { assertTransition, requireParamId } from "../lib/request-helpers";
 import { emitWorkflowEvent } from "../lib/workflow-events";
+import { sendRouteError } from "../lib/error-handler";
 import { insertReturning, updateReturning } from "../lib/db-helpers";
 import { formatTenantMoney } from "../lib/transforms";
 
@@ -60,8 +61,7 @@ router.get("/measurement-books", authenticateUser, async (req, res): Promise<voi
 
     res.json(result);
   } catch (err: any) {
-    console.error("GET /measurement-books:", err);
-    res.status(500).json({ error: "Failed to fetch measurement books" });
+    sendRouteError(res, err, "GET /measurement-books", "Unable to load measurement books.");
   }
 });
 
@@ -127,10 +127,20 @@ router.post(
       .from(measurementBookItemsTable)
       .where(eq(measurementBookItemsTable.mbId, mb.id));
 
+    await emitWorkflowEvent({
+      type: "mb_updated",
+      projectId: Number(projectId),
+      actorId: user?.id ?? null,
+      targetRoles: ["engineer", "project_manager", "accountant"],
+      entityType: "measurement_book",
+      entityId: mb.id,
+      auditActivity: `Created Measurement Book ${mbNumber}`,
+      payload: { id: mb.id, mbNumber, status: mb.status },
+    });
+
     res.status(201).json({ ...mb, items: insertedItems });
   } catch (err: any) {
-    console.error("POST /measurement-books:", err);
-    res.status(500).json({ error: "Failed to create measurement book" });
+    sendRouteError(res, err, "POST /measurement-books", "Unable to create measurement book.");
   }
 });
 

@@ -35,12 +35,15 @@ import {
   FileCheck2,
   Search,
   Check,
+  Banknote,
 } from "lucide-react";
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/currency";
 import { useToast } from "@/hooks/use-toast";
 
 import { QuickMaterialRequestDialog } from "@/components/field/QuickMaterialRequestDialog";
+import { QuickExpenseDialog } from "@/components/field/QuickExpenseDialog";
+import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 
 export function StorekeeperFieldHub() {
@@ -76,6 +79,7 @@ export function StorekeeperFieldHub() {
   const [activeTab, setActiveTab] = useState<"overview" | "receive" | "issue" | "stock">("overview");
   const [showDrawings, setShowDrawings] = useState(false);
   const [showMaterialReq, setShowMaterialReq] = useState(false);
+  const [showExpenseReq, setShowExpenseReq] = useState(false);
   const [searchFilter, setSearchFilter] = useState("");
 
   // GRN Receipt Modal / Form State
@@ -264,6 +268,14 @@ export function StorekeeperFieldHub() {
           </div>
 
           <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              onClick={() => setShowExpenseReq(true)}
+              className="bg-amber-600 hover:bg-amber-700 text-white text-xs h-8 gap-1.5 font-semibold"
+            >
+              <Banknote className="h-3.5 w-3.5" />
+              Request Expense
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -940,6 +952,13 @@ export function StorekeeperFieldHub() {
         </div>
       )}
 
+      <MySiteExpenseRequestsCard
+        projectId={currentProjectId || undefined}
+        compact
+        maxItems={4}
+        title="Store & Unloading Expense Requests"
+      />
+
       {/* ───────────────────────────────────────────────────────────────────────── */}
       {/* MODALS: Drawings & Material Reorder                                       */}
       {/* ───────────────────────────────────────────────────────────────────────── */}
@@ -954,6 +973,12 @@ export function StorekeeperFieldHub() {
         open={showMaterialReq}
         onOpenChange={setShowMaterialReq}
         defaultProjectId={currentProjectId}
+      />
+
+      <QuickExpenseDialog
+        open={showExpenseReq}
+        onOpenChange={setShowExpenseReq}
+        defaultProjectId={currentProjectId || undefined}
       />
     </div>
   );

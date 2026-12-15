@@ -27,6 +27,7 @@ import { ensureProjectAccess, getUserScope } from "./projects";
 import { emitWorkflowEvent, recomputeProjectProgress } from "../lib/workflow-events";
 import { insertReturning, updateReturning } from "../lib/db-helpers";
 import { toDateOnlyOrNull } from "../lib/request-helpers";
+import { sendRouteError } from "../lib/error-handler";
 import { getDomainMasterData } from "../lib/domain-master-data";
 
 async function resolveProjectDomainMaster(projectId?: number | null, fallbackTenantId?: number | null) {
@@ -164,7 +165,7 @@ router.get("/enterprise/branches", authenticateUser, async (req: Request, res: R
 
     res.json({ success: true, data: enriched });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise", "Unable to process the enterprise request. Please try again.");
   }
 });
 
@@ -211,6 +212,7 @@ router.get("/enterprise/branches/consolidated-financials", authenticateUser, req
         billed: branchBilled,
         collected: branchCollected,
         outstandingReceivables: branchOutstanding,
+        collectionRatePercent: branchBilled > 0 ? Number(((branchCollected / branchBilled) * 100).toFixed(1)) : 0,
         operatingMarginPercent: branchBilled > 0 ? Number((((branchBilled - branchOutstanding) / branchBilled) * 100).toFixed(1)) : 0,
       };
     });
@@ -231,7 +233,7 @@ router.get("/enterprise/branches/consolidated-financials", authenticateUser, req
       },
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise", "Unable to process the enterprise request. Please try again.");
   }
 });
 
@@ -266,7 +268,7 @@ router.post("/enterprise/branches", authenticateUser, requireRole(["admin"]), as
       res.status(409).json({ success: false, error: "A branch with this code already exists" });
       return;
     }
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise.branches", "Unable to save branch details.");
   }
 });
 
@@ -445,7 +447,7 @@ router.get("/enterprise/projects/:id/cpm-schedule", authenticateUser, async (req
       },
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise", "Unable to process the enterprise request. Please try again.");
   }
 });
 
@@ -479,13 +481,25 @@ router.post(
         status: "not_started",
       });
 
+    await recomputeProjectProgress(projectId);
+    const me = await resolveRequestUser(req);
+    await emitWorkflowEvent({
+      type: "task_updated",
+      projectId,
+      actorId: me.id,
+      entityType: "cpm_task",
+      entityId: created!.id,
+      auditActivity: `Added CPM schedule task ${wbsCode}: ${name}`,
+      payload: { taskId: created!.id, wbsCode, source: "cpm" },
+    });
+
     res.status(201).json({ success: true, data: created });
   } catch (error: any) {
     if (error?.code === "ER_DUP_ENTRY" || error?.errno === 1062) {
       res.status(409).json({ success: false, error: "A CPM task with this WBS code already exists" });
       return;
     }
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise.cpm", "Unable to add schedule task.");
   }
 });
 
@@ -539,7 +553,7 @@ router.patch(
     });
     res.json({ success: true, data: updated });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise", "Unable to process the enterprise request. Please try again.");
   }
 });
 
@@ -558,7 +572,7 @@ router.get("/enterprise/projects/:id/evm-scurve", authenticateUser, requireRole(
       return;
     }
 
-    const bac = Number(project.contractValue || project.approvedBudget || project.budget || 0);
+    const bac = Number(project.approvedBudget || project.budget || project.contractValue || 0);
     const overallProgress = Number(project.progress || 0);
 
     // Derive planned elapsed % from actual project dates
@@ -584,7 +598,7 @@ router.get("/enterprise/projects/:id/evm-scurve", authenticateUser, requireRole(
       if (a.status !== "present" && a.status !== "half_day") return sum;
       const daily = Number(wageByWorker.get(Number(a.workerId)) || 750);
       const base = a.status === "half_day" ? daily * 0.5 : daily;
-      const ot = Number(a.overtimeHours || 0) * (daily / 8);
+      const ot = Number(a.overtimeHours || 0) * ((daily / 8) * 1.5);
       return sum + base + ot;
     }, 0);
     const fuelCost = equipLogs.reduce((sum, l) => sum + Number(l.fuelCost || 0), 0);
@@ -666,7 +680,7 @@ router.get("/enterprise/projects/:id/evm-scurve", authenticateUser, requireRole(
       },
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise", "Unable to process the enterprise request. Please try again.");
   }
 });
 
@@ -711,7 +725,7 @@ router.get("/enterprise/projects/:id/risk-analysis", authenticateUser, requireRo
       (t) => t.status !== "completed" && t.endDate && t.endDate < todayStr,
     );
 
-    const bac = Number(project.contractValue || project.approvedBudget || project.budget || 0);
+    const bac = Number(project.approvedBudget || project.budget || project.contractValue || 0);
     const overallProgress = Number(project.progress || 0);
     let plannedElapsedPercent = overallProgress;
     if (project.startDate && project.endDate) {
@@ -813,7 +827,7 @@ router.get("/enterprise/projects/:id/risk-analysis", authenticateUser, requireRo
       },
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise", "Unable to process the enterprise request. Please try again.");
   }
 });
 
@@ -878,7 +892,7 @@ router.post("/enterprise/boq-takeoff/generate", authenticateUser, requireRole(["
       },
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise", "Unable to process the enterprise request. Please try again.");
   }
 });
 
@@ -907,7 +921,7 @@ router.get("/enterprise/projects/:id/takeoffs", authenticateUser, async (req: Re
       }),
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise", "Unable to process the enterprise request. Please try again.");
   }
 });
 
@@ -966,7 +980,7 @@ router.get("/enterprise/rbac/permissions", authenticateUser, async (_req: Reques
 
     res.json({ success: true, data: catalog });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise", "Unable to process the enterprise request. Please try again.");
   }
 });
 
@@ -1077,7 +1091,7 @@ router.get("/enterprise/rbac/matrix", authenticateUser, async (_req: Request, re
 
     res.json({ success: true, data: matrix });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise", "Unable to process the enterprise request. Please try again.");
   }
 });
 
@@ -1145,7 +1159,7 @@ router.get("/enterprise/projects/:id/bim-model", authenticateUser, async (req: R
       },
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendRouteError(res, error, "enterprise", "Unable to process the enterprise request. Please try again.");
   }
 });
 

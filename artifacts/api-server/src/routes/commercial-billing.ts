@@ -18,6 +18,7 @@ import { assertTransition, parsePositiveIntId, requireParamId } from "../lib/req
 import { emitWorkflowEvent } from "../lib/workflow-events";
 import { insertReturning, updateReturning } from "../lib/db-helpers";
 import { formatTenantMoney } from "../lib/transforms";
+import { sendRouteError } from "../lib/error-handler";
 
 const router = Router();
 
@@ -246,8 +247,7 @@ router.post(
       items: insertedItems,
     });
   } catch (err: any) {
-    console.error("POST /commercial-billing/work-orders error:", err);
-    res.status(500).json({ error: err.message || "Failed to create work order" });
+    sendRouteError(res, err, "POST /commercial-billing/work-orders", "Failed to create work order");
   }
 });
 
@@ -385,8 +385,9 @@ router.get("/commercial-billing/ipc/:raBillId", authenticateUser, requireRole(["
       );
     const approvedVariationsTotal = vos.reduce((sum, v) => sum + Number(v.totalAmount || 0), 0);
 
-    const originalContract = Number(project?.contractValue || project?.budget || 0);
-    const revisedContract = originalContract + approvedVariationsTotal;
+    // projectsTable.contractValue already includes client-approved variation orders (incremented on approval)
+    const revisedContract = Number(project?.contractValue || project?.budget || 0);
+    const originalContract = Math.max(0, revisedContract - approvedVariationsTotal);
 
     // Prior certified/approved bills for this project
     const rawPriorBills = await db

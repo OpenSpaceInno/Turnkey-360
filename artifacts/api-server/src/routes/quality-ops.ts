@@ -15,6 +15,7 @@ import { ensureProjectAccess } from "./projects";
 import { emitWorkflowEvent } from "../lib/workflow-events";
 import { assertTransition, toDateOnlyOrNull } from "../lib/request-helpers";
 import { insertReturning, updateReturning } from "../lib/db-helpers";
+import { sendRouteError } from "../lib/error-handler";
 import { getDomainMasterData } from "../lib/domain-master-data";
 
 const router = Router();
@@ -60,7 +61,7 @@ router.get("/quality/itp-templates", authenticateUser, async (req: Request, res:
       templates: master.itpTemplates,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    sendRouteError(res, err, "quality-ops", "Unable to complete quality or safety operation. Please try again.");
   }
 });
 
@@ -108,7 +109,7 @@ router.post(
         items: created,
       });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err, "quality-ops.seed", "Unable to initialize quality checklists.");
     }
   },
 );
@@ -174,7 +175,16 @@ router.post(
         checkItems: typeof checkItems === "string" ? checkItems : JSON.stringify(checkItems || []),
       });
 
-    broadcastEvent("quality_checklist_created", item, { projectId: Number(projectId) });
+    await emitWorkflowEvent({
+      type: "quality_checklist_created",
+      projectId: Number(projectId),
+      actorId: (req as any).user?.id ?? null,
+      targetRoles: ["qa_engineer", "engineer", "project_manager"],
+      entityType: "quality_checklist",
+      entityId: item.id,
+      auditActivity: `Created quality checklist '${item.title}'`,
+      payload: item,
+    });
     res.status(201).json(item);
   } catch (err: any) {
     console.error("POST /quality/checklists error:", err);
@@ -225,7 +235,6 @@ router.patch(
 
     const [updated] = await updateReturning(db, qualityChecklistsTable, eq(qualityChecklistsTable.id, id), updateData);
 
-    broadcastEvent("quality_checklist_inspected", updated, { projectId: updated.projectId });
     await emitWorkflowEvent({
       type: "quality_checklist_inspected",
       projectId: updated.projectId,
@@ -364,7 +373,6 @@ router.post(
         raisedById: user?.id || null,
       });
 
-    broadcastEvent("ncr_raised", ncr, { projectId: Number(projectId) });
     await emitWorkflowEvent({
       type: "ncr_raised",
       projectId: Number(projectId),
@@ -433,7 +441,6 @@ router.patch(
 
     const [updated] = await updateReturning(db, nonConformanceReportsTable, eq(nonConformanceReportsTable.id, id), updateData);
 
-    broadcastEvent("ncr_status_updated", updated, { projectId: updated.projectId });
     await emitWorkflowEvent({
       type: "ncr_status_updated",
       projectId: updated.projectId,
