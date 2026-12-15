@@ -70,7 +70,7 @@ function parseUrl(urlStr) {
       port: parsed.port ? parseInt(parsed.port, 10) : 3306,
       user: decodeURIComponent(parsed.username || "root"),
       password: decodeURIComponent(parsed.password || ""),
-      database: parsed.pathname ? parsed.pathname.replace(/^\//, "") : "kanak_turnkey",
+      database: parsed.pathname ? parsed.pathname.replace(/^\//, "") : "turnkey_360_db",
     };
   } catch {
     return null;
@@ -84,7 +84,7 @@ const host = getArg("host") || process.env.MYSQL_HOST || fileEnv.MYSQL_HOST || u
 const port = parseInt(getArg("port") || process.env.MYSQL_PORT || fileEnv.MYSQL_PORT || urlFromArg?.port || urlFromEnv?.port || "3306", 10);
 const user = getArg("user") || process.env.MYSQL_USER || fileEnv.MYSQL_USER || urlFromArg?.user || urlFromEnv?.user || "root";
 let password = getArg("password") ?? process.env.MYSQL_PASSWORD ?? fileEnv.MYSQL_PASSWORD ?? urlFromArg?.password ?? urlFromEnv?.password ?? null;
-const database = getArg("database") || process.env.MYSQL_DATABASE || fileEnv.MYSQL_DATABASE || urlFromArg?.database || urlFromEnv?.database || "kanak_turnkey";
+const database = getArg("database") || process.env.MYSQL_DATABASE || fileEnv.MYSQL_DATABASE || urlFromArg?.database || urlFromEnv?.database || "turnkey_360_db";
 
 async function promptPassword() {
   if (password !== null) return password;

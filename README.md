@@ -74,7 +74,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 | **Web UI** | [http://localhost](http://localhost) (port 80) | Served via Nginx with API proxy |
 | **API Server** | [http://localhost:3000/api](http://localhost:3000/api) | Connected to MySQL (`db`), Healthcheck: `/api/health` |
 | **phpMyAdmin** | [http://localhost:8080](http://localhost:8080) | User: `root`, Password: `root` |
-| **MySQL DB** | `localhost:3306` | User: `root`, Password: `root`, DB: `kanak_turnkey` |
+| **MySQL DB** | `localhost:3306` | User: `root`, Password: `root`, DB: `turnkey_360_db` |
 
 For detailed Docker deployment information, see [`DOCKER_SETUP.md`](./DOCKER_SETUP.md).
 
@@ -101,5 +101,5 @@ When deploying with HTTPS behind a reverse proxy (Nginx, Traefik, AWS ALB, Cloud
 | `npm run build` | Runs typechecks and builds all workspace packages |
 | `npm run typecheck` | Validates TypeScript across all libraries and applications |
 | `npm run db:test` | Tests MySQL and PostgreSQL connections and lists tables |
-| `npm run db:mysql:setup` | Creates the `kanak_turnkey` database and seeds MySQL |
+| `npm run db:mysql:setup` | Creates the `turnkey_360_db` database and seeds MySQL |
 

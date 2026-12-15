@@ -17,7 +17,7 @@ export function parseMysqlConnectionConfig(mysqlUrl?: string): MysqlConnectionCo
       port: parsed.port ? parseInt(parsed.port, 10) : 3306,
       user: decodeURIComponent(parsed.username || "root"),
       password: decodeURIComponent(parsed.password || ""),
-      database: parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/^\//, "") : "kanak_turnkey",
+      database: parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/^\//, "") : "turnkey_360_db",
     };
   }
   return {
@@ -25,7 +25,7 @@ export function parseMysqlConnectionConfig(mysqlUrl?: string): MysqlConnectionCo
     port: parseInt(process.env.MYSQL_PORT || "3306", 10),
     user: process.env.MYSQL_USER || "root",
     password: process.env.MYSQL_PASSWORD || "",
-    database: process.env.MYSQL_DATABASE || "kanak_turnkey",
+    database: process.env.MYSQL_DATABASE || "turnkey_360_db",
   };
 }
 

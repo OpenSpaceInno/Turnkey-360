@@ -22,12 +22,12 @@ if (MYSQL_URL || DATABASE_URL?.startsWith('mysql://')) {
       port: parsed.port ? parseInt(parsed.port, 10) : 3306,
       user: decodeURIComponent(parsed.username || 'root'),
       password: decodeURIComponent(parsed.password || ''),
-      database: parsed.pathname ? parsed.pathname.replace(/^\//, '') : 'kanak_turnkey',
+      database: parsed.pathname ? parsed.pathname.replace(/^\//, '') : 'turnkey_360_db',
       connectTimeout: 8000,
     });
 
     const [verResult] = await connection.query('SELECT VERSION() as version, DATABASE() as db');
-    const dbName = verResult[0]?.db || 'kanak_turnkey';
+    const dbName = verResult[0]?.db || 'turnkey_360_db';
     const version = verResult[0]?.version || 'unknown';
 
     console.log(`✅ Successfully connected to MySQL database '${dbName}'!`);
@@ -57,7 +57,7 @@ if (MYSQL_URL || DATABASE_URL?.startsWith('mysql://')) {
 
 if (!testedAny) {
   console.log('ℹ️  No active MySQL connection could be verified.');
-  console.log('   Set MYSQL_URL=mysql://root:password@127.0.0.1:3306/Kanak_turnkey in .env for MySQL');
+  console.log('   Set MYSQL_URL=mysql://root:password@127.0.0.1:3306/turnkey_360_db in .env for MySQL');
 }
 
 console.log('========================================================\n');

@@ -42,7 +42,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
   - **Server**: `db`
   - **Username**: `root`
   - **Password**: `root`
-  - **Database**: `kanak_turnkey`
+  - **Database**: `turnkey_360_db`
 
 ### Stop Local Containers:
 ```bash
