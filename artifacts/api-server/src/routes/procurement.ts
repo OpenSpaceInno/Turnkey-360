@@ -473,6 +473,7 @@ router.post(["/material-requests", "/procurement/requests"], async (req, res): P
       siteStockAtRequest: String(siteStock),
       warehouseStockAtRequest: String(warehouseStock),
       toProcureQuantity: String(toProcure),
+      budgetItemId: b.budgetItemId ? Number(b.budgetItemId) : null,
       createdById: me.id,
     });
 
@@ -1054,6 +1055,16 @@ router.post("/rfqs/:id/convert-to-po", async (req, res): Promise<void> => {
   const deliveryDays = quote.deliveryDays || 7;
   const targetDate = new Date(Date.now() + deliveryDays * 86400000).toISOString().split("T")[0];
 
+  let linkedBudgetItemId: number | null = null;
+  if (rfq.materialRequestId) {
+    const [linkedMr] = await db
+      .select({ budgetItemId: materialRequestsTable.budgetItemId })
+      .from(materialRequestsTable)
+      .where(eq(materialRequestsTable.id, rfq.materialRequestId))
+      .limit(1);
+    linkedBudgetItemId = linkedMr?.budgetItemId ?? null;
+  }
+
   const [po] = await insertReturning(db, purchaseOrdersTable, {
       tenantId: Number(me.tenantId) || 1,
       projectId: rfq.projectId,
@@ -1067,6 +1078,7 @@ router.post("/rfqs/:id/convert-to-po", async (req, res): Promise<void> => {
       rfqId: rfq.id,
       quotationId: quote.id,
       materialRequestId: rfq.materialRequestId,
+      budgetItemId: linkedBudgetItemId,
       createdById: me.id,
     });
 
@@ -1217,6 +1229,7 @@ router.post(["/purchase-orders", "/procurement/orders"], async (req, res): Promi
       projectId: projectIdNum,
       vendorId: vendorIdNum,
       materialRequestId: b.materialRequestId ? Number(b.materialRequestId) : null,
+      budgetItemId: b.budgetItemId ? Number(b.budgetItemId) : null,
       rfqId: b.rfqId ? Number(b.rfqId) : null,
       quotationId: b.quotationId ? Number(b.quotationId) : null,
       poNumber,
@@ -1476,11 +1489,13 @@ router.post("/purchase-orders/:id/inspect", async (req, res): Promise<void> => {
 
       // 3. Reserve committed budget cleanly without double-counting AP actual spend
       if (po.projectId) {
-        const [budgetItem] = await tx
+        const projectBudgets = await tx
           .select()
           .from(budgetItemsTable)
-          .where(eq(budgetItemsTable.projectId, po.projectId))
-          .limit(1);
+          .where(eq(budgetItemsTable.projectId, po.projectId));
+        const budgetItem =
+          (po.budgetItemId ? projectBudgets.find((b) => Number(b.id) === Number(po.budgetItemId)) : undefined) ||
+          projectBudgets[0];
 
         if (budgetItem) {
           const curCommitted = Number(budgetItem.committed || 0);

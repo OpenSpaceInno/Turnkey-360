@@ -21,7 +21,7 @@ export default function Communications() {
   const { terminology } = useTenantConfig();
   const siteLabel = terminology.siteLabel || "Site";
   const projectLabel = terminology.projectLabel || "Project";
-  const { data: communications, isLoading } = useListCommunications();
+  const { data: communications, isLoading, isError, refetch } = useListCommunications();
   const { data: projects } = useListProjects();
   const [search, setSearch] = useState("");
   const [projectFilter, setProjectFilter] = useState("all");
@@ -124,6 +124,12 @@ export default function Communications() {
         </div>
       </div>
 
+      {isError && (
+        <div className="p-4 rounded-xl border border-destructive/30 bg-destructive/5 flex items-center justify-between gap-2 text-xs text-destructive">
+          <span>Unable to load communications.</span>
+          <Button size="sm" variant="outline" onClick={() => void refetch()}>Retry</Button>
+        </div>
+      )}
       <div className="space-y-3">
         {filteredCommunications.map((comm) => (
           <Card key={comm.id} className="hover:border-primary/40 transition-colors">

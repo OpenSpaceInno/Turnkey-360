@@ -131,17 +131,28 @@ class AppErrorBoundary extends Component<
               {topFrame}
             </p>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              clearUserSessionStorage();
-              this.setState({ error: null, componentStack: null });
-              window.location.href = "/login";
-            }}
-            className="px-4 py-2 text-xs font-semibold rounded-xl bg-primary text-primary-foreground"
-          >
-            Reset Session & Go to Login
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ error: null, componentStack: null });
+              }}
+              className="px-4 py-2 text-xs font-semibold rounded-xl bg-primary text-primary-foreground"
+            >
+              Retry Screen
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearUserSessionStorage();
+                this.setState({ error: null, componentStack: null });
+                window.location.href = "/login";
+              }}
+              className="px-4 py-2 text-xs font-semibold rounded-xl border border-border bg-card text-foreground"
+            >
+              Sign Out
+            </button>
+          </div>
         </div>
       );
     }
@@ -354,6 +365,7 @@ function Router() {
                 <AdaptiveRoute
                   desktopComponent={Tasks}
                   mobileComponent={MobileApprovalsPage}
+                  mobileProps={{ defaultTab: "tasks" }}
                 />
               )}
             </Route>
@@ -362,6 +374,7 @@ function Router() {
                 <AdaptiveRoute
                   desktopComponent={ApprovalsPage}
                   mobileComponent={MobileApprovalsPage}
+                  mobileProps={{ defaultTab: "approvals" }}
                 />
               )}
             </Route>

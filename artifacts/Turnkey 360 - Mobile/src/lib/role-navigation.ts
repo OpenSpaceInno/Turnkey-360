@@ -232,6 +232,7 @@ export const ROLE_NAV_HREFS: Record<string, string[]> = {
     "/",
     "/projects",
     "/tasks",
+    "/approvals",
     "/site-expenses",
     "/task-templates",
     "/workshop",
@@ -246,6 +247,7 @@ export const ROLE_NAV_HREFS: Record<string, string[]> = {
     "/",
     "/projects",
     "/tasks",
+    "/approvals",
     "/site-expenses",
     "/workshop",
     "/procurement/stock",
@@ -346,7 +348,9 @@ export const ROLE_MOBILE_MENU: Record<string, MobileMenuOption[]> = {
     { href: "/tasks", label: "Tasks & Approvals", icon: FileCheck },
     { href: "/workshop", label: "Workshop Floor", icon: Factory },
     { href: "/finance", label: "Money Overview", icon: TrendingUp },
+    { href: "/site-expenses", label: "Expense Requests", icon: Banknote },
     { href: "/procurement", label: "Procurement", icon: ShoppingCart },
+    { href: "/communications", label: "Updates", icon: MessageSquare },
     { href: "/branches", label: "Branches", icon: Building2 },
     { href: "/audit-logs", label: "Audit Logs", icon: Shield },
     { href: "/settings", label: "Settings", icon: Settings },
@@ -359,6 +363,7 @@ export const ROLE_MOBILE_MENU: Record<string, MobileMenuOption[]> = {
     { href: "/task-templates", label: "Task Templates", icon: Layers },
     { href: "/workshop", label: "Workshop Floor", icon: Factory },
     { href: "/finance", label: "Money Overview", icon: TrendingUp },
+    { href: "/site-expenses", label: "Expense Requests", icon: Banknote },
     { href: "/finance/ar", label: "Client Bills (AR)", icon: Receipt },
     { href: "/finance/ap", label: "Vendor Bills (AP)", icon: ShieldCheck },
     { href: "/procurement", label: "Material Requests", icon: ShoppingCart },
@@ -376,9 +381,11 @@ export const ROLE_MOBILE_MENU: Record<string, MobileMenuOption[]> = {
     { href: "/", label: "PM Home", icon: LayoutDashboard },
     { href: "/tasks", label: "Tasks & Approvals", icon: FileCheck },
     { href: "/projects", label: "Projects", icon: BriefcaseIcon },
+    { href: "/task-templates", label: "Task Templates", icon: Layers },
     { href: "/leads", label: "Sales Leads", icon: Users },
     { href: "/workshop", label: "Workshop Floor", icon: Factory },
     { href: "/finance", label: "Money & Budgets", icon: TrendingUp },
+    { href: "/site-expenses", label: "Expense Requests", icon: Banknote },
     { href: "/procurement", label: "Material Requests", icon: ShoppingCart },
     { href: "/procurement/orders", label: "Purchase Orders", icon: CheckCircle2 },
     { href: "/procurement/stock", label: "Site Stock", icon: Warehouse },
@@ -392,10 +399,12 @@ export const ROLE_MOBILE_MENU: Record<string, MobileMenuOption[]> = {
     { href: "/", label: "Engineer Home", icon: LayoutDashboard },
     { href: "/tasks", label: "My Site Tasks", icon: CheckSquare },
     { href: "/projects", label: "My Projects", icon: BriefcaseIcon },
+    { href: "/task-templates", label: "Task Templates", icon: Layers },
     { href: "/site-expenses", label: "Expense Requests", icon: Banknote },
     { href: "/workshop", label: "Workshop Floor", icon: Factory },
     { href: "/procurement/stock", label: "Site Stock", icon: Warehouse },
     { href: "/communications", label: "Site Updates", icon: MessageSquare },
+    { href: "/meetings", label: "Meetings", icon: Calendar },
     { href: "/documents", label: "Drawings & Files", icon: FileText },
     { href: "/notifications", label: "Notifications", icon: Bell },
     { href: "/settings", label: "My Profile", icon: Settings },
@@ -408,6 +417,7 @@ export const ROLE_MOBILE_MENU: Record<string, MobileMenuOption[]> = {
     { href: "/workshop", label: "Workshop Floor", icon: Factory },
     { href: "/procurement/stock", label: "Site Materials", icon: Warehouse },
     { href: "/communications", label: "Site Updates", icon: MessageSquare },
+    { href: "/meetings", label: "Meetings", icon: Calendar },
     { href: "/documents", label: "Drawings & Files", icon: FileText },
     { href: "/notifications", label: "Notifications", icon: Bell },
     { href: "/settings", label: "My Profile", icon: Settings },
@@ -416,9 +426,11 @@ export const ROLE_MOBILE_MENU: Record<string, MobileMenuOption[]> = {
     { href: "/", label: "QA / QC Home", icon: LayoutDashboard },
     { href: "/tasks", label: "Inspections & Tasks", icon: ShieldCheck },
     { href: "/projects", label: "My Projects", icon: BriefcaseIcon },
+    { href: "/workshop", label: "Workshop Floor", icon: Factory },
     { href: "/site-expenses", label: "Expense Requests", icon: Banknote },
     { href: "/documents", label: "Drawings & Specs", icon: FileText },
     { href: "/communications", label: "Site Updates", icon: MessageSquare },
+    { href: "/meetings", label: "Meetings", icon: Calendar },
     { href: "/notifications", label: "Notifications", icon: Bell },
     { href: "/settings", label: "My Profile", icon: Settings },
   ],
@@ -427,8 +439,10 @@ export const ROLE_MOBILE_MENU: Record<string, MobileMenuOption[]> = {
     { href: "/procurement/stock", label: "Site Stock", icon: Warehouse },
     { href: "/procurement", label: "Material Requests", icon: ShoppingCart },
     { href: "/procurement/orders", label: "Purchase Orders", icon: CheckCircle2 },
+    { href: "/workshop", label: "Workshop Floor", icon: Factory },
     { href: "/site-expenses", label: "Expense Requests", icon: Banknote },
     { href: "/projects", label: "Projects", icon: BriefcaseIcon },
+    { href: "/communications", label: "Site Updates", icon: MessageSquare },
     { href: "/documents", label: "Challans & Files", icon: FileText },
     { href: "/notifications", label: "Notifications", icon: Bell },
     { href: "/settings", label: "My Profile", icon: Settings },
@@ -445,9 +459,12 @@ export const ROLE_MOBILE_MENU: Record<string, MobileMenuOption[]> = {
   accountant: [
     { href: "/", label: "Accounts Home", icon: LayoutDashboard },
     { href: "/finance", label: "Money Overview", icon: TrendingUp },
+    { href: "/site-expenses", label: "Expense Requests", icon: Banknote },
     { href: "/finance/ar", label: "Client Bills (AR)", icon: Receipt },
     { href: "/finance/ap", label: "Vendor Bills (AP)", icon: ShieldCheck },
     { href: "/projects", label: "Projects", icon: BriefcaseIcon },
+    { href: "/communications", label: "Updates", icon: MessageSquare },
+    { href: "/meetings", label: "Meetings", icon: Calendar },
     { href: "/documents", label: "Invoices & Files", icon: FileText },
     { href: "/notifications", label: "Notifications", icon: Bell },
     { href: "/settings", label: "Settings", icon: Settings },
@@ -459,6 +476,8 @@ export const ROLE_MOBILE_MENU: Record<string, MobileMenuOption[]> = {
     { href: "/procurement/stock", label: "Stock Levels", icon: Warehouse },
     { href: "/site-expenses", label: "Expense Requests", icon: Banknote },
     { href: "/projects", label: "Projects", icon: BriefcaseIcon },
+    { href: "/communications", label: "Updates", icon: MessageSquare },
+    { href: "/meetings", label: "Meetings", icon: Calendar },
     { href: "/documents", label: "Documents", icon: FileText },
     { href: "/notifications", label: "Notifications", icon: Bell },
     { href: "/settings", label: "Settings", icon: Settings },
@@ -477,6 +496,7 @@ export const ROLE_MOBILE_MENU: Record<string, MobileMenuOption[]> = {
     { href: "/", label: "Project Home", icon: LayoutDashboard },
     { href: "/projects", label: "Project Progress", icon: BriefcaseIcon },
     { href: "/tasks", label: "Milestones & Work", icon: CheckSquare },
+    { href: "/meetings", label: "Meetings", icon: Calendar },
     { href: "/documents", label: "Drawings & Photos", icon: FileText },
     { href: "/communications", label: "Updates", icon: MessageSquare },
     { href: "/notifications", label: "Notifications", icon: Bell },
@@ -540,12 +560,25 @@ const ROUTE_MODULE_MAP: Array<{ prefix: string; moduleKey: string }> = [
 ];
 
 const CLIENT_MODULE_ALIASES: Record<string, string> = {
-  hr: "attendance",
+  pre_construction: "leads",
+  core_projects: "projects",
+  tasks_schedule: "tasks",
+  field_dpr: "dpr",
+  quality_safety: "quality",
+  workforce_attendance: "workforce",
+  equipment_assets: "equipment",
+  finance_billing: "finance",
+  procurement_inventory: "procurement",
+  collab_notes: "communications",
+  collab_docs: "documents",
+  multi_branch: "branches",
+  audit_trail: "audit",
+  erp_sync: "erp",
+  workshop: "workshop_production",
+  hr: "workforce",
   inventory: "procurement",
-  quality: "field_ops",
   commercial_billing: "finance",
   client_portal: "documents",
-  workshop: "workshop_production",
 };
 
 function isPathAllowedByModules(path: string, enabledModules?: string[] | null): boolean {
@@ -610,6 +643,14 @@ export function getMobileMenuForRole(
   );
 }
 
+function hasExplicitGranularGrant(path: string, permissions?: string[] | null): boolean {
+  if (!Array.isArray(permissions) || permissions.length === 0) return false;
+  if (permissions.includes("all") || permissions.includes("read:all")) return true;
+  const rule = ROUTE_PERMISSION_MAP.find((r) => path === r.prefix || path.startsWith(`${r.prefix}/`));
+  if (!rule) return false;
+  return rule.keys.some((k) => permissions.includes(k));
+}
+
 export function isRouteAllowedForRole(
   role: string,
   path: string,
@@ -629,11 +670,11 @@ export function isRouteAllowedForRole(
       if (h === "/") return path === "/";
       return path === h || path.startsWith(`${h}/`);
     });
-    // If no explicit granular permissions passed, rely strictly on role routes; otherwise also allow explicit permission grants
     if (!Array.isArray(permissions) || permissions.length === 0) {
       return allowedByRole;
     }
-    return allowedByRole && isPathAllowedByGranularPermissions(path, permissions);
+    // Allow if role defaults allow it (and granular perms don't revoke it) OR an explicit granular perm grants it
+    return (allowedByRole && isPathAllowedByGranularPermissions(path, permissions)) || hasExplicitGranularGrant(path, permissions);
   }
 
   // Custom Roles: evaluate dynamically from granted permissions + enabled SaaS modules
@@ -648,9 +689,9 @@ export const ROLE_PROJECT_TABS: Record<string, string[]> = {
   supervisor: ["overview", "tasks", "dpr", "punchlist", "labour", "equipment", "documents"],
   qa_engineer: ["overview", "tasks", "dpr", "punchlist", "quality", "documents"],
   storekeeper: ["overview", "tasks", "equipment", "documents"],
-  subcontractor: ["overview", "tasks", "punchlist", "labour", "documents"],
+  subcontractor: ["overview", "tasks", "punchlist", "documents"],
   accountant: ["overview", "budget", "variations", "documents"],
-  procurement_officer: ["overview", "tasks", "equipment", "documents"],
+  procurement_officer: ["overview", "tasks", "documents"],
   sales_manager: ["overview", "tasks", "documents", "client-portal"],
   viewer: ["overview", "tasks", "documents", "client-portal"],
 };
@@ -668,7 +709,7 @@ export function getAllowedProjectTabsForRole(role?: string | null): string[] {
  * Field/operational roles (engineer, supervisor, storekeeper, subcontractor, viewer)
  * MUST NEVER see project commercial budgets or company financials.
  */
-export const COMMERCIAL_ROLES = ["admin", "accountant", "project_manager"];
+export const COMMERCIAL_ROLES = ["super_admin", "admin", "accountant", "project_manager"];
 
 export function canViewCommercials(role?: string | null): boolean {
   if (!role) return false;
@@ -680,7 +721,7 @@ export function canViewCommercials(role?: string | null): boolean {
  */
 export function canViewSalesCommercials(role?: string | null): boolean {
   if (!role) return false;
-  return ["admin", "sales_manager"].includes(role);
+  return ["super_admin", "admin", "sales_manager"].includes(role);
 }
 
 /**
@@ -688,7 +729,7 @@ export function canViewSalesCommercials(role?: string | null): boolean {
  */
 export function canViewProcurementCommercials(role?: string | null): boolean {
   if (!role) return false;
-  return ["admin", "accountant", "procurement_officer", "project_manager"].includes(role);
+  return ["super_admin", "admin", "accountant", "procurement_officer", "project_manager"].includes(role);
 }
 
 

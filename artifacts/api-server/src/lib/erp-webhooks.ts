@@ -4,9 +4,21 @@ import net from "node:net";
 import { db, erpWebhooksTable } from "@workspace/db";
 import { and, eq } from "drizzle-orm";
 
+const rawWebhookMasterKey = (process.env.ERP_WEBHOOK_MASTER_KEY || process.env.JWT_SECRET || "").trim();
+if (
+  process.env.NODE_ENV === "production" &&
+  (!rawWebhookMasterKey ||
+    rawWebhookMasterKey.includes("replace-with-a") ||
+    rawWebhookMasterKey.length < 32)
+) {
+  throw new Error(
+    "[SECURITY] ERP_WEBHOOK_MASTER_KEY (or JWT_SECRET >= 32 chars) must be set in production.",
+  );
+}
+
 const SECRET_CIPHER_KEY = crypto
   .createHash("sha256")
-  .update(process.env.ERP_WEBHOOK_MASTER_KEY || process.env.JWT_SECRET || "turnkey360-erp-webhook-dev-key")
+  .update(rawWebhookMasterKey || "turnkey360-erp-webhook-dev-key")
   .digest();
 
 export function encryptWebhookSecret(rawSecret: string): string {

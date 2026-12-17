@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -9,6 +9,9 @@ import {
   useListPurchaseOrders,
 } from "@workspace/api-client-react";
 import { MobileApprovalCard, MobileApprovalItem } from "@/components/mobile/MobileApprovalCard";
+import { mapApprovalsSummaryToItems } from "@/components/mobile/MobileApprovalDetailDialog";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
+import { DprRegisterPanel } from "@/components/field/DprRegisterPanel";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,20 +25,37 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { CheckSquare, FileCheck, Check, ArrowUpRight, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatMoney } from "@/lib/currency";
 import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 
-export default function MobileApprovalsPage() {
+export default function MobileApprovalsPage({ defaultTab }: { defaultTab?: "approvals" | "tasks" } = {}) {
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const { data: user } = useGetCurrentUser();
+  const { terminology, isModuleEnabled } = useTenantConfig();
+  const projectLabel = terminology.projectLabel || "Project";
+  const dprLabel = terminology.dprLabel || "DPR";
+  const procurementEnabled = isModuleEnabled("procurement");
+  const dprEnabled = isModuleEnabled("dpr");
+  const financeEnabled = isModuleEnabled("finance");
+  const tasksEnabled = isModuleEnabled("tasks");
   const role = (user?.activeRole as string) || "viewer";
-  const canApprove = ["admin", "project_manager", "accountant"].includes(role);
-  const canUpdateTasks = ["admin", "project_manager", "engineer", "supervisor", "qa_engineer", "subcontractor"].includes(role);
-  const [activeTab, setActiveTab] = useState(canApprove ? "approvals" : "tasks");
+  const canApprove = ["admin", "super_admin", "project_manager", "accountant"].includes(role);
+  const canViewDprRegister = dprEnabled && ["admin", "super_admin", "project_manager", "engineer", "supervisor"].includes(role);
+  const canUpdateTasks = ["admin", "super_admin", "project_manager", "engineer", "supervisor", "qa_engineer", "subcontractor"].includes(role);
+  const resolvedDefaultTab = defaultTab || (canApprove ? "approvals" : "tasks");
+  const [activeTab, setActiveTab] = useState<string>(resolvedDefaultTab);
+
+  useEffect(() => {
+    if (defaultTab) {
+      setActiveTab(defaultTab);
+    }
+  }, [defaultTab]);
+  const [approvalCategory, setApprovalCategory] = useState<string>("all");
   const [taskLimit, setTaskLimit] = useState(20);
   const [approvalLimit, setApprovalLimit] = useState(20);
 
@@ -44,12 +64,15 @@ export default function MobileApprovalsPage() {
   const [taskStatus, setTaskStatus] = useState<string>("in_progress");
   const updateTask = useUpdateTask();
 
-  const { data: tasks, isLoading: tasksLoading, refetch: refetchTasks } = useListTasks();
+  const { data: tasks, isLoading: tasksLoading, refetch: refetchTasks } = useListTasks(
+    undefined,
+    { query: { enabled: tasksEnabled } as any }
+  );
   const { data: materialRequests, isLoading: mrLoading, refetch: refetchMrs } = useListMaterialRequests(
-    { query: { enabled: canApprove } as any }
+    { query: { enabled: canApprove && procurementEnabled } as any }
   );
   const { data: purchaseOrders, isLoading: poLoading, refetch: refetchPos } = useListPurchaseOrders(
-    { query: { enabled: canApprove } as any }
+    { query: { enabled: canApprove && procurementEnabled } as any }
   );
   const { data: summary, isLoading: summaryLoading, refetch: refetchSummary } = useQuery({
     queryKey: ["approvals_summary"],
@@ -61,80 +84,58 @@ export default function MobileApprovalsPage() {
     enabled: canApprove,
   });
 
-  // Build consolidated approval items from DPRs, Expenses, RA Bills, MRs & POs
-  const approvalItems: MobileApprovalItem[] = [];
-
-  (summary?.dprs || []).forEach((dpr: any) => {
-    approvalItems.push({
-      id: dpr.id,
-      type: "dpr",
-      title: dpr.title || dpr.workDoneSummary || "Daily Progress Report",
-      referenceNumber: `DPR-${String(dpr.id).padStart(4, "0")}`,
-      projectName: dpr.projectName || `Project #${dpr.projectId}`,
-      requesterOrVendor: `Submitted by ${dpr.submittedBy || "Site Engineer"}`,
-      amountOrQuantity: `${dpr.totalLabour || dpr.laborHeadcount || 0} workers`,
-      status: dpr.status || "submitted",
-      details: dpr.workExecuted || dpr.workDoneSummary || dpr.notes,
-      photos: Array.isArray(dpr.photos) ? dpr.photos.map((p: any) => p?.url || p).filter(Boolean) : undefined,
-    });
+  // Build consolidated approval items scoped by tenant enabledModules
+  const mappedSummaryItems = mapApprovalsSummaryToItems(summary, {
+    projectLabel,
+    formatMoney,
+  }).filter((item) => {
+    if (item.type === "dpr") return dprEnabled;
+    if (item.type === "task_review") return tasksEnabled;
+    if (item.type === "material_request") return procurementEnabled;
+    if (["expense", "ra_bill", "variation_order", "measurement_book"].includes(item.type)) return financeEnabled;
+    return true;
   });
 
-  (summary?.expenses || []).forEach((exp: any) => {
-    approvalItems.push({
-      id: exp.id,
-      type: "expense",
-      title: exp.title || exp.notes || "Site Expense Claim",
-      referenceNumber: `EXP-${String(exp.id).padStart(4, "0")}`,
-      projectName: exp.projectName || `Project #${exp.projectId}`,
-      requesterOrVendor: `Claimed by ${exp.submittedBy || "Site Team"}`,
-      amountOrQuantity: formatMoney(exp.amount || 0),
-      status: exp.status || "submitted",
-      details: exp.notes,
-    });
-  });
+  const approvalItems: MobileApprovalItem[] = [...mappedSummaryItems];
 
-  (summary?.raBills || []).forEach((ra: any) => {
-    approvalItems.push({
-      id: ra.id,
-      type: "ra_bill",
-      title: ra.title || "Running Account Bill",
-      referenceNumber: ra.billNumber || `RA-${String(ra.id).padStart(4, "0")}`,
-      projectName: ra.projectName || `Project #${ra.projectId}`,
-      requesterOrVendor: "Progressive Billing Certification",
-      amountOrQuantity: formatMoney(ra.amount || 0),
-      status: ra.status || "submitted",
-    });
-  });
-
-  (materialRequests || [])
-    .filter((mr) => mr.status === "pending" || (mr.status as string) === "submitted")
-    .forEach((mr) => {
-      approvalItems.push({
-        id: mr.id,
-        type: "material_request",
-        title: mr.title || mr.description || "Material Requisition",
-        referenceNumber: `MR-${String(mr.id).padStart(4, "0")}`,
-        projectName: mr.projectName || `Project #${mr.projectId}`,
-        requesterOrVendor: `Requested by ${mr.createdByName || "Site Engineer"}`,
-        amountOrQuantity: `${mr.quantity || 0} ${mr.unit || "Nos"}`,
-        status: mr.status,
+  if (procurementEnabled) {
+    (materialRequests || [])
+      .filter((mr) => mr.status === "pending" || (mr.status as string) === "submitted")
+      .forEach((mr) => {
+        if (approvalItems.some((existing) => existing.type === "material_request" && existing.id === mr.id)) {
+          return;
+        }
+        approvalItems.push({
+          id: mr.id,
+          type: "material_request",
+          title: mr.title || mr.description || "Material Requisition",
+          referenceNumber: `MR-${String(mr.id).padStart(4, "0")}`,
+          projectId: mr.projectId,
+          projectName: mr.projectName || `${projectLabel} #${mr.projectId}`,
+          requesterOrVendor: `Requested by ${mr.createdByName || "Field Team"}`,
+          amountOrQuantity: `${mr.quantity || 0} ${mr.unit || "Nos"}`,
+          status: mr.status,
+          details: mr.description || undefined,
+        });
       });
-    });
 
-  (purchaseOrders || [])
-    .filter((po) => po.status === "issued" || po.status === "draft")
-    .forEach((po) => {
-      approvalItems.push({
-        id: po.id,
-        type: "purchase_order",
-        title: po.description || "Purchase Order",
-        referenceNumber: po.poNumber || `PO-${po.id}`,
-        projectName: po.projectName || `Project #${po.projectId}`,
-        requesterOrVendor: po.vendorName || "Vendor",
-        amountOrQuantity: formatMoney(po.totalAmount || 0),
-        status: po.status,
+    (purchaseOrders || [])
+      .filter((po) => po.status === "issued" || po.status === "draft")
+      .forEach((po) => {
+        approvalItems.push({
+          id: po.id,
+          type: "purchase_order",
+          title: po.description || "Purchase Order",
+          referenceNumber: po.poNumber || `PO-${po.id}`,
+          projectId: po.projectId,
+          projectName: po.projectName || `${projectLabel} #${po.projectId}`,
+          requesterOrVendor: po.vendorName || "Vendor",
+          amountOrQuantity: formatMoney(po.totalAmount || 0),
+          status: po.status,
+          details: po.description || undefined,
+        });
       });
-    });
+  }
 
   return (
     <div className="space-y-3.5 pb-6">
@@ -151,32 +152,43 @@ export default function MobileApprovalsPage() {
       </div>
 
       {/* Segmented Control Tabs */}
-      <Tabs value={canApprove ? activeTab : "tasks"} onValueChange={setActiveTab} className="w-full">
-        {canApprove && (
-          <TabsList className="grid grid-cols-2 w-full h-10 rounded-xl bg-muted/60 p-1">
-            <TabsTrigger
-              value="approvals"
-              className="rounded-lg text-xs font-semibold data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs flex items-center gap-1.5"
-            >
-              <FileCheck className="w-3.5 h-3.5" />
-              Approvals
-              {approvalItems.length > 0 && (
-                <Badge className="bg-amber-500 text-white text-[10px] px-1.5 py-0 ml-1">
-                  {approvalItems.length}
-                </Badge>
-              )}
-            </TabsTrigger>
+      <Tabs value={canApprove || (canViewDprRegister && activeTab === "dprs") ? activeTab : "tasks"} onValueChange={setActiveTab} className="w-full">
+        {(canApprove || canViewDprRegister) && (
+          <TabsList className={cn("grid w-full h-10 rounded-xl bg-muted/60 p-1", canApprove && canViewDprRegister ? "grid-cols-3" : "grid-cols-2")}>
+            {canApprove && (
+              <TabsTrigger
+                value="approvals"
+                className="rounded-lg text-xs font-semibold data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs flex items-center gap-1"
+              >
+                <FileCheck className="w-3.5 h-3.5" />
+                Approvals
+                {approvalItems.length > 0 && (
+                  <Badge className="bg-amber-500 text-white text-[10px] px-1.5 py-0 ml-0.5">
+                    {approvalItems.length}
+                  </Badge>
+                )}
+              </TabsTrigger>
+            )}
 
             <TabsTrigger
               value="tasks"
-              className="rounded-lg text-xs font-semibold data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs flex items-center gap-1.5"
+              className="rounded-lg text-xs font-semibold data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs flex items-center gap-1"
             >
               <CheckSquare className="w-3.5 h-3.5" />
               Tasks
-              <Badge variant="secondary" className="text-[10px] px-1.5 py-0 ml-1">
+              <Badge variant="secondary" className="text-[10px] px-1.5 py-0 ml-0.5">
                 {tasks?.length || 0}
               </Badge>
             </TabsTrigger>
+
+            {canViewDprRegister && (
+              <TabsTrigger
+                value="dprs"
+                className="rounded-lg text-xs font-semibold data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs flex items-center gap-1"
+              >
+                DPR List
+              </TabsTrigger>
+            )}
           </TabsList>
         )}
 
@@ -249,41 +261,88 @@ export default function MobileApprovalsPage() {
         </TabsContent>
 
         {/* Tab 2: Approvals Feed */}
-        {canApprove && (
-          <TabsContent value="approvals" className="space-y-2.5 mt-3">
-            {mrLoading || poLoading || summaryLoading ? (
-              <div className="p-8 text-center text-xs text-muted-foreground">
-                Checking approvals...
+        {canApprove && (() => {
+          const filteredApprovalItems = approvalCategory === "all"
+            ? approvalItems
+            : approvalItems.filter((item) => item.type === approvalCategory);
+          const categoryPills: Array<{ key: string; label: string }> = [{ key: "all", label: "All" }];
+          if (dprEnabled) categoryPills.push({ key: "dpr", label: "Logs / DPR" });
+          if (tasksEnabled) categoryPills.push({ key: "task_review", label: "Task Review" });
+          if (procurementEnabled) categoryPills.push({ key: "material_request", label: "Indents" });
+          if (financeEnabled) {
+            categoryPills.push({ key: "expense", label: "Expenses" });
+            categoryPills.push({ key: "ra_bill", label: "RA Bills" });
+            categoryPills.push({ key: "variation_order", label: "Variations" });
+            categoryPills.push({ key: "measurement_book", label: "MBs" });
+          }
+          if (procurementEnabled) categoryPills.push({ key: "purchase_order", label: "POs" });
+          return (
+            <TabsContent value="approvals" className="space-y-2.5 mt-3">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {categoryPills.map((cat) => {
+                  const cnt = cat.key === "all"
+                    ? approvalItems.length
+                    : approvalItems.filter((i) => i.type === cat.key).length;
+                  return (
+                    <button
+                      key={cat.key}
+                      type="button"
+                      onClick={() => setApprovalCategory(cat.key)}
+                      className={cn(
+                        "px-2.5 py-1 rounded-full text-[11px] font-semibold border shrink-0 transition-colors",
+                        approvalCategory === cat.key
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "bg-card text-muted-foreground border-border"
+                      )}
+                    >
+                      {cat.label} ({cnt})
+                    </button>
+                  );
+                })}
               </div>
-            ) : approvalItems.length === 0 ? (
-              <div className="p-8 text-center text-xs text-muted-foreground bg-card rounded-2xl border border-border flex flex-col items-center justify-center gap-2">
-                <Check className="w-8 h-8 text-emerald-500/80" />
-                <span>You're all caught up! Nothing pending approval.</span>
-              </div>
-            ) : (
-              approvalItems.slice(0, approvalLimit).map((item) => (
-                <MobileApprovalCard
-                  key={`${item.type}-${item.id}`}
-                  item={item}
-                  onActionComplete={() => {
-                    refetchMrs();
-                    refetchPos();
-                    refetchSummary();
-                  }}
-                />
-              ))
-            )}
-            {!mrLoading && !poLoading && !summaryLoading && approvalItems.length > approvalLimit && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="w-full h-9 rounded-xl text-xs"
-                onClick={() => setApprovalLimit((n) => n + 20)}
-              >
-                Show More Approvals ({approvalItems.length - approvalLimit} remaining)
-              </Button>
-            )}
+
+              {mrLoading || poLoading || summaryLoading ? (
+                <div className="p-8 text-center text-xs text-muted-foreground">
+                  Checking approvals...
+                </div>
+              ) : filteredApprovalItems.length === 0 ? (
+                <div className="p-8 text-center text-xs text-muted-foreground bg-card rounded-2xl border border-border flex flex-col items-center justify-center gap-2">
+                  <Check className="w-8 h-8 text-emerald-500/80" />
+                  <span>You're all caught up! Nothing pending approval in this category.</span>
+                </div>
+              ) : (
+                filteredApprovalItems.slice(0, approvalLimit).map((item) => (
+                  <MobileApprovalCard
+                    key={`${item.type}-${item.id}`}
+                    item={item}
+                    onActionComplete={(pid) => {
+                      refetchMrs();
+                      refetchPos();
+                      refetchSummary();
+                      void invalidateWorkflowQueries(queryClient, pid);
+                    }}
+                  />
+                ))
+              )}
+              {!mrLoading && !poLoading && !summaryLoading && filteredApprovalItems.length > approvalLimit && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-full h-9 rounded-xl text-xs"
+                  onClick={() => setApprovalLimit((n) => n + 20)}
+                >
+                  Show More Approvals ({filteredApprovalItems.length - approvalLimit} remaining)
+                </Button>
+              )}
+            </TabsContent>
+          );
+        })()}
+
+        {/* Tab 3: Cross-Project Site DPR List */}
+        {canViewDprRegister && (
+          <TabsContent value="dprs" className="mt-3">
+            <DprRegisterPanel compact />
           </TabsContent>
         )}
       </Tabs>
@@ -302,6 +361,26 @@ export default function MobileApprovalsPage() {
 
           {selectedTask && (
             <div className="space-y-3 py-2 text-xs">
+              {(selectedTask.description || selectedTask.priority) && (
+                <div className="p-2.5 rounded-xl bg-muted/40 border border-border/60 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <Badge variant="outline" className="text-[10px] capitalize">
+                      Priority: {selectedTask.priority || "medium"}
+                    </Badge>
+                    {selectedTask.projectName && (
+                      <span className="text-[11px] font-semibold text-foreground truncate">
+                        {selectedTask.projectName}
+                      </span>
+                    )}
+                  </div>
+                  {selectedTask.description && (
+                    <p className="text-[11px] text-muted-foreground whitespace-pre-line leading-relaxed">
+                      {String(selectedTask.description)}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {canUpdateTasks ? (
                 <>
                   <div className="space-y-1.5">
@@ -355,6 +434,7 @@ export default function MobileApprovalsPage() {
                       <option value="todo">To Do</option>
                       <option value="in_progress">In Progress</option>
                       <option value="review">Ready for Check</option>
+                      <option value="blocked">Blocked / On Hold</option>
                       <option value="completed">Completed</option>
                     </select>
                   </div>
@@ -384,7 +464,7 @@ export default function MobileApprovalsPage() {
                 onClick={() => {
                   const pid = selectedTask.projectId;
                   setSelectedTask(null);
-                  setLocation(`/projects/${pid}`);
+                  setLocation(`/projects/${pid}?tab=tasks`);
                 }}
               >
                 <span>Open Project</span>
@@ -410,7 +490,7 @@ export default function MobileApprovalsPage() {
                       } as any,
                     });
                     await refetchTasks();
-                    queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
+                    await invalidateWorkflowQueries(queryClient, selectedTask.projectId);
                     toast({
                       title: "Task Updated",
                       description: `${selectedTask.title} saved at ${taskProgress}%.`,

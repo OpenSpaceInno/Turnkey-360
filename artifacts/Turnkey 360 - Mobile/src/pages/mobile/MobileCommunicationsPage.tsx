@@ -16,7 +16,7 @@ export default function MobileCommunicationsPage() {
   const { activeProjectId, activeProject } = useMobileProject();
   const { terminology } = useTenantConfig();
   const siteLabel = terminology.siteLabel || "Site";
-  const { data: communications, isLoading } = useListCommunications();
+  const { data: communications, isLoading, isError, refetch } = useListCommunications();
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [siteScope, setSiteScope] = useState<"active" | "all">("active");
@@ -136,6 +136,11 @@ export default function MobileCommunicationsPage() {
 
       {isLoading ? (
         <div className="p-10 text-center text-xs text-muted-foreground">Loading site updates...</div>
+      ) : isError ? (
+        <div className="p-6 text-center text-xs text-destructive bg-card rounded-2xl border border-destructive/30 space-y-2">
+          <p>Unable to load updates.</p>
+          <Button size="sm" variant="outline" onClick={() => void refetch()}>Retry</Button>
+        </div>
       ) : filtered.length === 0 ? (
         <div className="p-10 text-center text-xs text-muted-foreground bg-card rounded-2xl border">
           No updates matching this filter.

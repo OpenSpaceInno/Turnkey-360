@@ -216,6 +216,78 @@ export const DOMAIN_BLUEPRINTS: Record<string, DomainBlueprintMeta> = {
       workshop: "Fixture Fabrication",
     },
   },
+  architecture: {
+    domainKey: "architecture",
+    shortSubtitle: "Architecture & Design Studio",
+    sectionLabels: {
+      overview: "Studio Hub",
+      commercial: "Commissions & Briefs",
+      execution: "Design Studios",
+      manufacturing: "Model & Material Lab",
+      finance: "Stage Fee Billing",
+      supply: "Samples & Swatches",
+      collaboration: "GFC Drawings & MOM",
+    },
+    itemLabels: {
+      leads: "Design Inquiries",
+      projects: "Design Commissions",
+      tasks: "Deliverables & GFC",
+      approvals: "Design Approvals",
+    },
+  },
+  infrastructure: {
+    domainKey: "infrastructure",
+    shortSubtitle: "Civil Infra & Highways",
+    sectionLabels: {
+      overview: "Overview",
+      commercial: "Tenders & Bids",
+      execution: "Infra Packages",
+      manufacturing: "Batching & Crusher",
+      finance: "IPC & SOR Billing",
+      supply: "Aggregates & Fleet",
+      collaboration: "Alignment & Docs",
+    },
+    itemLabels: {
+      leads: "Authority Tenders",
+      projects: "Infra Packages",
+      tasks: "Chainage & WBS",
+      approvals: "IE & PM Approvals",
+    },
+  },
+  software_it: {
+    domainKey: "software_it",
+    shortSubtitle: "Software & IT Delivery",
+    sectionLabels: {
+      overview: "Delivery Hub",
+      commercial: "RFPs & Discovery",
+      execution: "Engagements & Sprints",
+      manufacturing: "CI / Build Pipeline",
+      finance: "Milestone Billing",
+      supply: "Licenses & Cloud Assets",
+      collaboration: "Specs & Release Notes",
+    },
+    itemLabels: {
+      leads: "RFPs & Discovery",
+      projects: "Delivery Engagements",
+      tasks: "Sprints & Backlog",
+      approvals: "Release Approvals",
+    },
+  },
+};
+
+const FRONTEND_DOMAIN_ALIASES: Record<string, string> = {
+  turnkey_construction: "construction",
+  residential_interiors: "interiors",
+  modular_furniture: "furniture",
+  mep_contracting: "mep",
+  architectural_studio: "architecture",
+  design_studio: "architecture",
+  civil_infra: "infrastructure",
+  highways: "infrastructure",
+  bridges: "infrastructure",
+  it_services: "software_it",
+  software: "software_it",
+  saas_delivery: "software_it",
 };
 
 export interface NavConfigOverride {
@@ -243,9 +315,9 @@ export function buildTenantNavItems(params: {
   terminology?: Record<string, any> | null;
   navConfig?: NavConfigOverride | null;
 }): NavItem[] {
-  const key = (params.domainKey && DOMAIN_BLUEPRINTS[params.domainKey])
-    ? params.domainKey
-    : "construction";
+  const rawKey = (params.domainKey || "construction").trim().toLowerCase();
+  const canonicalKey = FRONTEND_DOMAIN_ALIASES[rawKey] || rawKey;
+  const key = DOMAIN_BLUEPRINTS[canonicalKey] ? canonicalKey : "construction";
   const bp = DOMAIN_BLUEPRINTS[key] || DOMAIN_BLUEPRINTS.construction;
   const term = params.terminology || {};
   const overrideLabels = params.navConfig?.itemLabels || {};

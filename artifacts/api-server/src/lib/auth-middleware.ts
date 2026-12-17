@@ -348,10 +348,16 @@ export function requireModule(moduleKey: string) {
 
 export async function gateInProduction(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (process.env.NODE_ENV === "production") {
-    const user = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
-    if (user.activeRole !== "admin" && !user.roles.includes("admin")) {
+    if (process.env.ALLOW_DEMO_RESET !== "true") {
       res.status(403).json({
-        error: "Database reset and seeding endpoints are restricted to administrators in production.",
+        error: "Demo reset and seeding endpoints are disabled in production.",
+      });
+      return;
+    }
+    const user = req.user;
+    if (!user || (user.activeRole !== "admin" && !user.roles.includes("admin"))) {
+      res.status(403).json({
+        error: "Database reset and seeding endpoints are restricted to administrators.",
       });
       return;
     }
@@ -362,13 +368,19 @@ export async function gateInProduction(req: Request, res: Response, next: NextFu
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
 export function loginRateLimiter(req: Request, res: Response, next: NextFunction): void {
-  const fwd = (req.headers["cf-connecting-ip"] as string) || (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim();
-  const clientIp = fwd || req.ip || req.socket.remoteAddress || "127.0.0.1";
+  const clientIp = req.ip || req.socket.remoteAddress || "127.0.0.1";
   const emailKey = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
   const key = `${clientIp}:${emailKey}`;
   const now = Date.now();
   const windowMs = 15 * 60 * 1000;
-  const maxAttempts = 60;
+  const maxAttempts = process.env.NODE_ENV === "production" ? 20 : 60;
+
+  // Bounded sweep to prevent unbounded growth in long-running processes
+  if (loginAttempts.size > 500) {
+    for (const [k, rec] of loginAttempts.entries()) {
+      if (now > rec.resetAt) loginAttempts.delete(k);
+    }
+  }
 
   const record = loginAttempts.get(key);
   if (!record || now > record.resetAt) {

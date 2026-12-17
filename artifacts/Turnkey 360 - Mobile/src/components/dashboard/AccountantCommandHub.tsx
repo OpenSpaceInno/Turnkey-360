@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "wouter";
-import { useQuery } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Card,
   CardContent,
@@ -40,6 +40,7 @@ import { format } from "date-fns";
 import { formatMoney } from "@/lib/currency";
 import { RealtimePerformancePanel } from "@/components/performance/RealtimePerformancePanel";
 import { PortfolioFinancialComparisonCard } from "@/components/projects/ProjectReviewPanels";
+import { ExpenseWorkflowPanel } from "@/components/field/ExpenseWorkflowPanel";
 
 const INR = (v: number) => formatMoney(v);
 
@@ -309,43 +310,9 @@ export function AccountantCommandHub() {
               </div>
             </TabsContent>
 
-            {/* TAB 3: Site Float & Expenses */}
+            {/* TAB 3: Site Float & Expenses (shared workflow panel) */}
             <TabsContent value="expenses" className="space-y-3 pt-1">
-              <div className="space-y-2.5">
-                {expenses.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-muted-foreground border border-dashed rounded-xl">
-                    No site float expenses logged.
-                  </div>
-                ) : (
-                  expenses.slice(0, 8).map((exp: any) => (
-                    <div
-                      key={exp.id}
-                      className="p-4 rounded-xl border bg-card hover:border-blue-500/40 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-sm text-foreground">{exp.description || exp.category || "Site Expense"}</span>
-                          <Badge variant="outline" className="text-[10px] uppercase font-bold">
-                            {exp.status || "submitted"}
-                          </Badge>
-                        </div>
-                        <p className="text-xs text-muted-foreground mt-0.5">
-                          Claimed by: {exp.submittedByName || exp.submittedBy || "Site Engineer"} • {exp.category || "Field consumable"}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-4 shrink-0">
-                        <div className="text-right">
-                          <span className="text-[11px] text-muted-foreground block">Voucher Amount</span>
-                          <span className="text-sm font-bold text-foreground font-mono text-blue-600">
-                            {INR(Number(exp.amount || 0))}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
+              <ExpenseWorkflowPanel expenses={expenses} maxItems={12} compact />
             </TabsContent>
 
             {/* TAB 4: Project Budget vs Actuals */}

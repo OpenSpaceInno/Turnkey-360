@@ -16,33 +16,43 @@ const app: Express = express();
 app.set("trust proxy", 1);
 
 // Configure CORS for local development and HTTPS production deployment
-const allowedOriginsEnv = process.env.CORS_ORIGIN || "*";
-const explicitOrigins = allowedOriginsEnv === "*" 
-  ? ["*"] 
+const isProduction = process.env.NODE_ENV === "production";
+const allowedOriginsEnv = (process.env.CORS_ORIGIN || (isProduction ? "" : "*")).trim();
+const explicitOrigins = allowedOriginsEnv === "*"
+  ? ["*"]
   : allowedOriginsEnv.split(",").map((o) => o.trim()).filter(Boolean);
+
+if (isProduction && (allowedOriginsEnv === "*" || explicitOrigins.includes("*"))) {
+  logger.warn("[SECURITY] Wildcard CORS_ORIGIN=* is ignored in production; configure explicit comma-separated origins.");
+}
 
 const corsOptions: CorsOptions = {
   origin: (origin, callback) => {
-    // Allow server-to-server, curl, Postman, mobile apps, or requests without Origin header
+    // Allow server-to-server, curl, native mobile HTTP, or same-origin requests without Origin header
     if (!origin) return callback(null, true);
 
-    // If wildcard is set
-    if (explicitOrigins.includes("*")) {
+    // Wildcard is allowed only outside production
+    if (!isProduction && explicitOrigins.includes("*")) {
       return callback(null, true);
     }
 
-    // Check explicit origins
-    if (explicitOrigins.includes(origin)) {
+    // Check explicit origins configured via CORS_ORIGIN
+    if (!explicitOrigins.includes("*") && explicitOrigins.includes(origin)) {
       return callback(null, true);
     }
 
-    // Always allow localhost, 127.0.0.1, private LAN subnets, and Capacitor/Ionic native app schemes
-    if (/^(https?|capacitor|ionic):\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin)) {
+    // Always allow Capacitor / Ionic mobile WebView origins
+    if (/^(capacitor|ionic):\/\/localhost(:\d+)?$/.test(origin)) {
+      return callback(null, true);
+    }
+
+    // Allow localhost / LAN subnets only in non-production
+    if (!isProduction && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin)) {
       return callback(null, true);
     }
 
     // Allow all in non-production
-    if (process.env.NODE_ENV !== "production") {
+    if (!isProduction) {
       return callback(null, true);
     }
 
@@ -74,8 +84,17 @@ app.use(cors(corsOptions));
 app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
-  res.setHeader("X-XSS-Protection", "1; mode=block");
+  res.setHeader("X-XSS-Protection", "0");
+  res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(self), geolocation=(self), microphone=()");
+  const connectSrc = isProduction
+    ? "'self' https: wss:"
+    : "'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*";
+  res.setHeader(
+    "Content-Security-Policy",
+    `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src ${connectSrc}; object-src 'none'; frame-ancestors 'self'; base-uri 'self'`,
+  );
 
   // HSTS when serving over HTTPS or behind an HTTPS proxy
   if (req.secure || req.headers["x-forwarded-proto"] === "https") {
@@ -107,8 +126,9 @@ app.use(
   }),
 );
 
-app.use(express.json({ limit: "50mb" }));
-app.use(express.urlencoded({ limit: "50mb", extended: true }));
+app.use("/api/upload", express.json({ limit: "25mb" }));
+app.use(express.json({ limit: "10mb" }));
+app.use(express.urlencoded({ limit: "10mb", extended: true }));
 
 // Serve uploaded files safely (authenticated in production, safe headers to prevent XSS)
 const INLINE_SAFE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf"]);

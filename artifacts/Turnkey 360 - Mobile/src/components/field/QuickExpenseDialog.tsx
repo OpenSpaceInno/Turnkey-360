@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { formatFriendlyErrorMessage, parseJsonResponseSafely } from "@/lib/authFetch";
 import {
   Dialog,
   DialogContent,
@@ -16,7 +17,6 @@ import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { useListProjects, useGetCurrentUser } from "@workspace/api-client-react";
 import { offlineFetch } from "@/lib/offlineQueue";
 import { uploadFileToServer } from "@/lib/uploadFile";
-import { formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
 import { ResolvedImage } from "@/components/common/ResolvedImage";
 import { Banknote, Camera, Upload, Trash2, Receipt } from "lucide-react";
@@ -41,7 +41,19 @@ export function QuickExpenseDialog({
   const { data: projects } = useListProjects();
 
   const [projectId, setProjectId] = useState<number>(defaultProjectId || 0);
+  const [budgetItemId, setBudgetItemId] = useState<string>("");
   const [amount, setAmount] = useState("");
+
+  const { data: costHeads = [] } = useQuery<Array<{ id: number; costCode: string; description: string }>>({
+    queryKey: ["project_cost_heads", projectId],
+    queryFn: async () => {
+      const res = await fetch(`/api/projects/${projectId}/cost-heads`, { credentials: "include" });
+      if (!res.ok) return [];
+      const data = await parseJsonResponseSafely(res);
+      return Array.isArray(data) ? data : [];
+    },
+    enabled: open && projectId > 0,
+  });
   const [category, setCategory] = useState(() => expenseCategories[0]?.id || "consumables");
 
   useEffect(() => {
@@ -130,6 +142,7 @@ export function QuickExpenseDialog({
         billReferenceNumber: billNumber.trim() || `VCH-${Date.now().toString().slice(-4)}`,
         notes: notes.trim() || undefined,
         receiptUrl: receiptPhoto || undefined,
+        budgetItemId: budgetItemId ? Number(budgetItemId) : undefined,
       };
       const result = await offlineFetch("/api/expenses/quick-voucher", {
         method: "POST",
@@ -223,6 +236,24 @@ export function QuickExpenseDialog({
               })}
             </select>
           </div>
+
+          {costHeads.length > 0 && (
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">{terminology.boqLabel || "BOQ"} / Cost Head (Optional)</Label>
+              <select
+                value={budgetItemId}
+                onChange={(e) => setBudgetItemId(e.target.value)}
+                className="w-full h-9 px-3 rounded-lg border text-xs font-medium bg-background"
+              >
+                <option value="">General {siteLabel} Float</option>
+                {costHeads.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.costCode} — {c.description}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <Label className="text-xs font-semibold">Expense Amount ({getCurrencySymbol()}) *</Label>

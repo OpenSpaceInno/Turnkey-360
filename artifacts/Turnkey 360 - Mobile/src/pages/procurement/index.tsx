@@ -37,6 +37,7 @@ import {
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/currency";
 import { ProcurementSubNav } from "@/components/procurement/ProcurementSubNav";
+import { ProcurementPipelinePanel } from "@/components/field/ProcurementPipelinePanel";
 import {
   NewVendorDialog,
   NewPurchaseOrderDialog,
@@ -617,10 +618,18 @@ export default function Procurement() {
                         variant="default"
                         className="w-full h-7 text-xs gap-1 bg-purple-600 hover:bg-purple-700"
                         onClick={async () => {
-                          // Fetch RFQ detail with quotes
-                          const res = await fetch(`/api/rfqs/${rfq.id}`);
-                          const detail = await res.json();
-                          setSelectedRfqForComparison(detail);
+                          try {
+                            const res = await fetch(`/api/rfqs/${rfq.id}`, { credentials: "include" });
+                            if (!res.ok) throw new Error(`Unable to load quotes (${res.status})`);
+                            const detail = await res.json();
+                            setSelectedRfqForComparison(detail);
+                          } catch (err: any) {
+                            toast({
+                              title: "Failed to Load Quotes",
+                              description: err?.message || "Please try again.",
+                              variant: "destructive",
+                            });
+                          }
                         }}
                       >
                         <FileCheck className="w-3 h-3" /> Compare & Award
@@ -874,13 +883,13 @@ export default function Procurement() {
         </TabsContent>
 
         {/* ══════════════════════════════════════════════════════════════════
-            TAB 4: MATERIAL REQUESTS
+            TAB 4: MATERIAL REQUESTS (Unified via ProcurementPipelinePanel)
         ══════════════════════════════════════════════════════════════════ */}
         <TabsContent value="mr" className="space-y-4">
           <div className="flex justify-between items-center">
             <div>
               <h2 className="text-xl font-semibold">Material Requests (Requisitions)</h2>
-              <p className="text-sm text-muted-foreground">Identify material needs before raising RFQs.</p>
+              <p className="text-sm text-muted-foreground">Approve indents, transfer from warehouse, or float RFQs.</p>
             </div>
             <NewMaterialRequestDialog
               trigger={
@@ -888,94 +897,15 @@ export default function Procurement() {
               }
             />
           </div>
-          <div className="rounded-md border bg-card overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-muted/50 text-muted-foreground border-b text-xs uppercase">
-                <tr>
-                  <th className="px-4 py-3 font-medium">Title</th>
-                  <th className="px-4 py-3 font-medium">Project</th>
-                  <th className="px-4 py-3 font-medium">Priority</th>
-                  <th className="px-4 py-3 font-medium text-right">Quantity</th>
-                  <th className="px-4 py-3 font-medium">Status</th>
-                  <th className="px-4 py-3 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {mrs?.map((mr: any) => {
-                  const meta = MR_STATUS[mr.status] ?? { label: mr.status, variant: "outline" as const };
-                  return (
-                    <tr key={mr.id} className="hover:bg-accent/40 transition-colors">
-                      <td className="px-4 py-3 font-medium">
-                        {mr.title}
-                        {mr.rejectionReason && (
-                          <p className="text-xs text-rose-600 mt-0.5">Reason: {mr.rejectionReason}</p>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">{mr.projectName}</td>
-                      <td className="px-4 py-3">
-                        <Badge variant="outline" className="capitalize text-xs">{mr.priority || "medium"}</Badge>
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono font-bold">
-                        {mr.quantity} {mr.unit}
-                      </td>
-                      <td className="px-4 py-3">
-                        <Badge variant={meta.variant}>{meta.label}</Badge>
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="flex justify-end gap-1.5">
-                          {mr.status === "pending" && (
-                            <>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-7 text-xs text-emerald-600 border-emerald-300"
-                                onClick={() => {
-                                  setApproveRejectMr(mr);
-                                  setApproveMode("approve");
-                                }}
-                              >
-                                Approve
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-7 text-xs text-rose-600 border-rose-300"
-                                onClick={() => {
-                                  setApproveRejectMr(mr);
-                                  setApproveMode("reject");
-                                }}
-                              >
-                                Reject
-                              </Button>
-                            </>
-                          )}
-                          {mr.status === "approved" && (
-                            <NewRfqDialog
-                              defaultMrId={mr.id}
-                              defaultProjectId={mr.projectId}
-                              defaultTitle={mr.title}
-                              trigger={
-                                <Button size="sm" className="h-7 text-xs gap-1">
-                                  <Send className="w-3 h-3" /> Raise RFQ
-                                </Button>
-                              }
-                            />
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {!mrs?.length && !loadingMrs && (
-                  <tr><td colSpan={6} className="px-4 py-8 text-center text-muted-foreground border-dashed border-t">No material requests yet.</td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+          <ProcurementPipelinePanel
+            mode="indents"
+            materialRequests={mrs || []}
+            isLoading={loadingMrs}
+          />
         </TabsContent>
 
         {/* ══════════════════════════════════════════════════════════════════
-            TAB 5: PURCHASE ORDERS
+            TAB 5: PURCHASE ORDERS (Unified via ProcurementPipelinePanel)
         ══════════════════════════════════════════════════════════════════ */}
         <TabsContent value="pos" className="space-y-4">
           <div className="flex justify-between items-center">
@@ -986,95 +916,40 @@ export default function Procurement() {
               }
             />
           </div>
-          <div className="rounded-md border bg-card overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-muted/50 text-muted-foreground border-b text-xs uppercase">
-                <tr>
-                  <th className="px-4 py-3 font-medium">PO Number</th>
-                  <th className="px-4 py-3 font-medium">Vendor</th>
-                  <th className="px-4 py-3 font-medium">Project</th>
-                  <th className="px-4 py-3 font-medium text-right">Total Amount</th>
-                  <th className="px-4 py-3 font-medium">Status</th>
-                  <th className="px-4 py-3 font-medium">Inspection Status</th>
-                  <th className="px-4 py-3 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {pos?.map((po: any) => {
-                  const meta = PO_STATUS[po.status] || { label: po.status, color: "bg-gray-500" };
-                  return (
-                    <tr key={po.id} className="hover:bg-accent/40 transition-colors">
-                      <td className="px-4 py-3 font-mono font-medium">{po.poNumber}</td>
-                      <td className="px-4 py-3">{po.vendorName}</td>
-                      <td className="px-4 py-3 text-muted-foreground">{po.projectName}</td>
-                      <td className="px-4 py-3 text-right font-mono font-bold">
-                        {formatMoney(po.totalAmount)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <Badge className={`${meta.color} text-white capitalize`}>{meta.label}</Badge>
-                      </td>
-                      <td className="px-4 py-3">
-                        <Badge
-                          variant={
-                            po.inspectionStatus === "passed"
-                              ? "default"
-                              : po.inspectionStatus === "failed"
-                                ? "destructive"
-                                : "outline"
-                          }
-                          className="capitalize"
-                        >
-                          {po.inspectionStatus || "Pending"}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="flex justify-end gap-1.5">
-                          {po.status === "issued" && (
-                            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => handleAcknowledgePo(po.id)}>
-                              Confirm
-                            </Button>
-                          )}
-                          {po.status === "acknowledged" && (
-                            <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => setSelectedPoForTracking(po)}>
-                              <Truck className="w-3.5 h-3.5" /> Track
-                            </Button>
-                          )}
-                          {po.status === "in_transit" && (
-                            <Button size="sm" variant="default" className="h-7 text-xs" onClick={() => handleReceivePo(po.id)}>
-                              Receive
-                            </Button>
-                          )}
-                          {po.status === "received" && (
-                            <Button
-                              size="sm"
-                              className="h-7 text-xs gap-1 bg-purple-600 hover:bg-purple-700"
-                              onClick={() => setSelectedPoForInspection(po)}
-                            >
-                              <ShieldCheck className="w-3.5 h-3.5" /> Inspect
-                            </Button>
-                          )}
-                          {po.status === "rejected_and_returned" && (
-                            <NewRfqDialog
-                              trigger={
-                                <Button size="sm" variant="destructive" className="h-7 text-xs gap-1">
-                                  <RefreshCw className="w-3.5 h-3.5" /> Re-Order RFQ
-                                </Button>
-                              }
-                              defaultProjectId={po.projectId}
-                              defaultTitle={`Replacement for ${po.description || po.poNumber}`}
-                            />
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {!pos?.length && !loadingPos && (
-                  <tr><td colSpan={7} className="px-4 py-8 text-center text-muted-foreground border-dashed border-t">No purchase orders found.</td></tr>
+          <ProcurementPipelinePanel
+            mode="orders"
+            purchaseOrders={pos || []}
+            isLoading={loadingPos}
+            renderExtraOrderActions={(po: any) => (
+              <>
+                {po.status === "acknowledged" && (
+                  <Button size="sm" variant="outline" className="h-7 text-[11px] gap-1" onClick={() => setSelectedPoForTracking(po)}>
+                    <Truck className="w-3 h-3" /> Track
+                  </Button>
                 )}
-              </tbody>
-            </table>
-          </div>
+                {po.status === "received" && (
+                  <Button
+                    size="sm"
+                    className="h-7 text-[11px] gap-1 bg-purple-600 hover:bg-purple-700 text-white"
+                    onClick={() => setSelectedPoForInspection(po)}
+                  >
+                    <ShieldCheck className="w-3 h-3" /> Inspect
+                  </Button>
+                )}
+                {po.status === "rejected_and_returned" && (
+                  <NewRfqDialog
+                    trigger={
+                      <Button size="sm" variant="destructive" className="h-7 text-[11px] gap-1">
+                        <RefreshCw className="w-3 h-3" /> Re-Order RFQ
+                      </Button>
+                    }
+                    defaultProjectId={po.projectId}
+                    defaultTitle={`Replacement for ${po.description || po.poNumber}`}
+                  />
+                )}
+              </>
+            )}
+          />
         </TabsContent>
 
         {/* ══════════════════════════════════════════════════════════════════

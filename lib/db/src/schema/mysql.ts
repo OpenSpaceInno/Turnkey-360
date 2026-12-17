@@ -321,6 +321,7 @@ export const materialRequestsTable = mysqlTable("material_requests", {
   siteStockAtRequest: decimal("site_stock_at_request", { precision: 14, scale: 2 }),
   warehouseStockAtRequest: decimal("warehouse_stock_at_request", { precision: 14, scale: 2 }),
   toProcureQuantity: decimal("to_procure_quantity", { precision: 14, scale: 2 }),
+  budgetItemId: int("budget_item_id"),
   createdById: int("created_by_id"),
   ...ts(),
 });
@@ -374,6 +375,7 @@ export const purchaseOrdersTable = mysqlTable("purchase_orders", {
   rfqId: int("rfq_id"),
   quotationId: int("quotation_id"),
   materialRequestId: int("material_request_id"),
+  budgetItemId: int("budget_item_id"),
   trackingNumber: varchar("tracking_number", { length: 128 }),
   transporterName: varchar("transporter_name", { length: 255 }),
   acknowledgmentDate: date("acknowledgment_date", { mode: "string" }),
@@ -480,6 +482,7 @@ export const expensesTable = mysqlTable("expenses", {
   materialQuantity: decimal("material_quantity", { precision: 14, scale: 2 }),
   materialUnit: varchar("material_unit", { length: 32 }),
   creditedToInventory: boolean("credited_to_inventory").notNull().default(false),
+  budgetItemId: int("budget_item_id"),
   submittedById: int("submitted_by_id"),
   approvedById: int("approved_by_id"),
   approvedAt: datetime("approved_at"),

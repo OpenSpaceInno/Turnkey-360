@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, and, gte, sql, or, isNull } from "drizzle-orm";
+import { eq, desc, and, gte, sql, or, isNull, inArray } from "drizzle-orm";
 import {
   db,
   communicationsTable,
@@ -14,9 +14,14 @@ import {
   tasksTable,
   vendorsTable,
   punchListItemsTable,
+  variationOrdersTable,
+  variationOrderItemsTable,
+  measurementBooksTable,
+  measurementBookItemsTable,
 } from "@workspace/db";
 import { getCurrentUser } from "../lib/session";
 import { requireRole, resolveRequestUser } from "../lib/auth-middleware";
+import { normalizeModuleKeys } from "../lib/saas-domains";
 import { numKeys } from "../lib/transforms";
 import { parseLeadershipAssignments } from "../lib/project-visibility";
 import { isProjectVisibleToUser, ensureProjectAccess, getUserScope } from "./projects";
@@ -641,7 +646,7 @@ router.get("/attendance/team", async (req, res): Promise<void> => {
   try {
     const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
     const role = me?.activeRole || "viewer";
-    const isAdmin = role === "admin";
+    const isAdmin = role === "admin" || role === "super_admin";
 
     const filterProjectId = req.query.projectId ? parseInt(String(req.query.projectId), 10) : null;
     if (filterProjectId && !(await ensureProjectAccess(req, res, filterProjectId))) return;
@@ -1219,10 +1224,93 @@ ${hindrancesStr.trim() || "None."}
   }
 });
 
+function formatDprSummaryRow(r: {
+  c: typeof communicationsTable.$inferSelect;
+  pName: string | null;
+  pLocation: string | null;
+  uName: string | null;
+  uAvatar: string | null;
+}) {
+  const meta = extractMeta(r.c.content, "DPR_META") || {};
+  const skilled = Number(meta.skilledLabour || 0);
+  const unskilled = Number(meta.unSkilledLabour || 0);
+  const totalLabour = meta.totalLabour ?? meta.laborHeadcount ?? (skilled + unskilled);
+  return {
+    id: r.c.id,
+    projectId: r.c.projectId,
+    projectName: r.pName || "Turnkey Project",
+    projectLocation: r.pLocation || "Site",
+    engineerName: r.uName || r.c.participants || "Site Engineer",
+    engineerAvatar: r.uAvatar,
+    subject: r.c.subject,
+    date: r.c.communicationDate,
+    meta,
+    status: meta.status || "submitted",
+    workExecuted: meta.workExecuted || meta.workCompleted || "",
+    hindrances: meta.hindrances || "",
+    totalLabour,
+    machinery: meta.machinery || "",
+    photos: meta.photos || [],
+    quantities: meta.quantities || [],
+    revisionNotes: meta.revisionNotes || null,
+    approvedBy: meta.approvedBy || null,
+    approvedAt: meta.approvedAt || null,
+    returnedBy: meta.returnedBy || null,
+    returnedAt: meta.returnedAt || null,
+    createdById: r.c.createdById,
+  };
+}
+
+// GET /api/dpr/list - Cross-project DPR Register with optional projectId, status & search filters
+router.get("/dpr/list", async (req, res): Promise<void> => {
+  try {
+    const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin", "super_admin"]);
+    const projectIdFilter = req.query.projectId ? Number(req.query.projectId) : null;
+    const statusFilter = typeof req.query.status === "string" ? req.query.status.trim().toLowerCase() : "all";
+    const searchFilter = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
+
+    const rowsRaw = await db
+      .select({
+        c: communicationsTable,
+        pName: projectsTable.name,
+        pLocation: projectsTable.location,
+        uName: usersTable.name,
+        uAvatar: usersTable.avatarUrl,
+      })
+      .from(communicationsTable)
+      .leftJoin(projectsTable, eq(projectsTable.id, communicationsTable.projectId))
+      .leftJoin(usersTable, eq(usersTable.id, communicationsTable.createdById))
+      .where(and(eq(communicationsTable.tenantId, tenantId), eq(communicationsTable.communicationType, "dpr")))
+      .orderBy(desc(communicationsTable.communicationDate));
+
+    const scopedRows = isOrgWide
+      ? rowsRaw
+      : rowsRaw.filter((r) => r.c.projectId != null && visibleProjectIds?.has(Number(r.c.projectId)));
+
+    const list = scopedRows
+      .map(formatDprSummaryRow)
+      .filter((d) => !projectIdFilter || Number(d.projectId) === projectIdFilter)
+      .filter((d) => !statusFilter || statusFilter === "all" || String(d.status).toLowerCase() === statusFilter)
+      .filter((d) => {
+        if (!searchFilter) return true;
+        return (
+          (d.subject || "").toLowerCase().includes(searchFilter) ||
+          (d.projectName || "").toLowerCase().includes(searchFilter) ||
+          (d.engineerName || "").toLowerCase().includes(searchFilter) ||
+          (d.workExecuted || "").toLowerCase().includes(searchFilter)
+        );
+      });
+
+    res.json(list);
+  } catch (err: any) {
+    sendRouteError(res, err, "field-ops", "Unable to load Daily Progress Reports right now.");
+  }
+});
+
 // GET /api/dpr/pending-approvals
 router.get("/dpr/pending-approvals", async (req, res): Promise<void> => {
   try {
-    const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin"]);
+    const { tenantId, isOrgWide, visibleProjectIds } = await getUserScope(req, ["admin", "super_admin"]);
     const rowsRaw = await db
       .select({
         c: communicationsTable,
@@ -1242,30 +1330,7 @@ router.get("/dpr/pending-approvals", async (req, res): Promise<void> => {
       : rowsRaw.filter((r) => r.c.projectId != null && visibleProjectIds?.has(Number(r.c.projectId)));
 
     const pending = rows
-      .map((r) => {
-        const meta = extractMeta(r.c.content, "DPR_META") || {};
-        const skilled = Number(meta.skilledLabour || 0);
-        const unskilled = Number(meta.unSkilledLabour || 0);
-        const totalLabour = meta.totalLabour ?? meta.laborHeadcount ?? (skilled + unskilled);
-        return {
-          id: r.c.id,
-          projectId: r.c.projectId,
-          projectName: r.pName || "Turnkey Project",
-          projectLocation: r.pLocation || "Site",
-          engineerName: r.uName || r.c.participants || "Site Engineer",
-          engineerAvatar: r.uAvatar,
-          subject: r.c.subject,
-          date: r.c.communicationDate,
-          meta,
-          status: meta.status || "submitted",
-          workExecuted: meta.workExecuted || meta.workCompleted || "",
-          hindrances: meta.hindrances || "",
-          totalLabour,
-          machinery: meta.machinery || "",
-          photos: meta.photos || [],
-          quantities: meta.quantities || [],
-        };
-      })
+      .map(formatDprSummaryRow)
       .filter((d) => d.status === "submitted" || d.status === "revision_requested");
 
     res.json(pending);
@@ -1382,7 +1447,7 @@ router.post("/dpr/:id/request-revision", requireRole(["admin", "project_manager"
       type: "dpr_updated",
       projectId: dpr.projectId,
       actorId: me.id,
-      targetRoles: ["engineer"],
+      targetRoles: ["engineer", "supervisor"],
       targetUserIds: [dpr.createdById],
       entityType: "dpr",
       entityId: dpr.id,
@@ -1409,7 +1474,10 @@ router.get("/approvals/summary", async (req, res): Promise<void> => {
     const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
     const tenantId = Number(me?.tenantId) || 1;
     const role = me?.activeRole || "viewer";
-    const isAdmin = role === "admin";
+    const isAdmin = role === "admin" || role === "super_admin";
+    const normalizedModules = me?.isSuperAdmin ? [] : normalizeModuleKeys(me?.enabledModules);
+    const enabledSet = new Set(normalizedModules);
+    const hasModule = (k: string) => enabledSet.size === 0 || enabledSet.has(k);
 
     let visibleProjectIds: Set<number> | null = null;
     if (!isAdmin && me) {
@@ -1423,149 +1491,306 @@ router.get("/approvals/summary", async (req, res): Promise<void> => {
           materialRequests: [],
           expenses: [],
           raBills: [],
+          variationOrders: [],
+          measurementBooks: [],
+          tasksAwaitingReview: [],
         });
         return;
       }
     }
 
-    // 1. Pending DPRs
-    const dprRows = await db
-      .select({
-        c: communicationsTable,
-        pName: projectsTable.name,
-        uName: usersTable.name,
-      })
-      .from(communicationsTable)
-      .leftJoin(projectsTable, eq(projectsTable.id, communicationsTable.projectId))
-      .leftJoin(usersTable, eq(usersTable.id, communicationsTable.createdById))
-      .where(and(eq(communicationsTable.tenantId, tenantId), eq(communicationsTable.communicationType, "dpr")))
-      .orderBy(desc(communicationsTable.communicationDate));
+    // 1. Pending DPRs (gated by dpr module)
+    const pendingDprs = hasModule("dpr")
+      ? (await db
+          .select({
+            c: communicationsTable,
+            pName: projectsTable.name,
+            uName: usersTable.name,
+          })
+          .from(communicationsTable)
+          .leftJoin(projectsTable, eq(projectsTable.id, communicationsTable.projectId))
+          .leftJoin(usersTable, eq(usersTable.id, communicationsTable.createdById))
+          .where(and(eq(communicationsTable.tenantId, tenantId), eq(communicationsTable.communicationType, "dpr")))
+          .orderBy(desc(communicationsTable.communicationDate)))
+          .filter((r) => !visibleProjectIds || (r.c.projectId != null && visibleProjectIds.has(Number(r.c.projectId))))
+          .map((r) => {
+            const meta = extractMeta(r.c.content, "DPR_META") || {};
+            const subjectStatusMatch = String(r.c.subject || "").match(/\[STATUS:\s*([^\]]+)\]/i);
+            const resolvedStatus = String(meta.status || meta.approvalStatus || subjectStatusMatch?.[1] || "submitted")
+              .toLowerCase()
+              .trim();
+            const totalLabour =
+              Number(meta.totalLabour) ||
+              Number(meta.skilledLabour || 0) + Number(meta.unSkilledLabour || 0);
+            return {
+              id: r.c.id,
+              type: "dpr" as const,
+              title: String(r.c.subject || "").replace(/\s*\[STATUS:[^\]]+\]/i, "").trim() || r.c.subject,
+              projectId: r.c.projectId,
+              projectName: r.pName || "Project",
+              submittedBy: r.uName || r.c.participants || "Site Engineer",
+              date: r.c.communicationDate,
+              status: resolvedStatus,
+              totalLabour,
+              laborHeadcount: totalLabour,
+              pdfUrl: `/api/reports/dpr/${r.c.id}/pdf`,
+              revisionNotes: meta.revisionNotes || null,
+              approvedBy: meta.approvedBy || null,
+              meta,
+            };
+          })
+          .filter((d) => d.status === "submitted" || d.status === "revision_requested")
+      : [];
 
-    const pendingDprs = dprRows
-      .filter((r) => !visibleProjectIds || (r.c.projectId != null && visibleProjectIds.has(Number(r.c.projectId))))
-      .map((r) => {
-        const meta = extractMeta(r.c.content, "DPR_META") || {};
-        const totalLabour =
-          Number(meta.totalLabour) ||
-          Number(meta.skilledLabour || 0) + Number(meta.unSkilledLabour || 0);
-        return {
-          id: r.c.id,
-          type: "dpr" as const,
-          title: r.c.subject,
-          projectId: r.c.projectId,
-          projectName: r.pName || "Project Site",
-          submittedBy: r.uName || r.c.participants || "Site Engineer",
-          date: r.c.communicationDate,
-          status: meta.status || "submitted",
-          totalLabour,
-          laborHeadcount: totalLabour,
-          meta,
-        };
-      })
-      .filter((d) => d.status === "submitted" || d.status === "revision_requested");
+    // 2. Pending Material Requests (gated by procurement module)
+    let pendingMrs: any[] = [];
+    if (hasModule("procurement")) {
+      const mrRows = await db
+        .select({
+          mr: materialRequestsTable,
+          pName: projectsTable.name,
+          uName: usersTable.name,
+        })
+        .from(materialRequestsTable)
+        .leftJoin(projectsTable, eq(projectsTable.id, materialRequestsTable.projectId))
+        .leftJoin(usersTable, eq(usersTable.id, materialRequestsTable.createdById))
+        .where(eq(materialRequestsTable.tenantId, tenantId))
+        .orderBy(desc(materialRequestsTable.createdAt));
 
-    // 2. Pending Material Requests
-    const mrRows = await db
-      .select({
-        mr: materialRequestsTable,
-        pName: projectsTable.name,
-        uName: usersTable.name,
-      })
-      .from(materialRequestsTable)
-      .leftJoin(projectsTable, eq(projectsTable.id, materialRequestsTable.projectId))
-      .leftJoin(usersTable, eq(usersTable.id, materialRequestsTable.createdById))
-      .where(eq(materialRequestsTable.tenantId, tenantId))
-      .orderBy(desc(materialRequestsTable.createdAt));
+      const mrItemsAll = await db.select().from(materialRequestItemsTable).where(eq(materialRequestItemsTable.tenantId, tenantId));
+      const mrItemsMap = new Map<number, typeof mrItemsAll>();
+      for (const item of mrItemsAll) {
+        const list = mrItemsMap.get(item.mrId) || [];
+        list.push(item);
+        mrItemsMap.set(item.mrId, list);
+      }
 
-    const mrItemsAll = await db.select().from(materialRequestItemsTable).where(eq(materialRequestItemsTable.tenantId, tenantId));
-    const mrItemsMap = new Map<number, typeof mrItemsAll>();
-    for (const item of mrItemsAll) {
-      const list = mrItemsMap.get(item.mrId) || [];
-      list.push(item);
-      mrItemsMap.set(item.mrId, list);
+      pendingMrs = mrRows
+        .filter((r) => !visibleProjectIds || (r.mr.projectId != null && visibleProjectIds.has(Number(r.mr.projectId))))
+        .filter((r) => r.mr.status === "pending" || r.mr.status === "submitted")
+        .map((r) => {
+          const items = mrItemsMap.get(r.mr.id) || [];
+          return {
+            id: r.mr.id,
+            type: "material_request" as const,
+            title: r.mr.title || `MR# ${r.mr.id}` || "Material Requisition",
+            projectId: r.mr.projectId,
+            projectName: r.pName || "Warehouse",
+            submittedBy: r.uName || "Field Team",
+            date: r.mr.createdAt,
+            status: r.mr.status,
+            urgency: (r.mr as any).urgency || (r.mr as any).priority || "normal",
+            requiredDate: r.mr.requiredByDate,
+            itemsCount: items.length > 0 ? items.length : 1,
+            items,
+            notes: r.mr.description,
+          };
+        });
     }
 
-    const pendingMrs = mrRows
-      .filter((r) => !visibleProjectIds || (r.mr.projectId != null && visibleProjectIds.has(Number(r.mr.projectId))))
-      .filter((r) => r.mr.status === "pending" || r.mr.status === "submitted")
-      .map((r) => {
-        const items = mrItemsMap.get(r.mr.id) || [];
+    // 3. Pending Field Expenses (gated by finance module)
+    const pendingExpenses = hasModule("finance")
+      ? (await db
+          .select({
+            e: expensesTable,
+            pName: projectsTable.name,
+            uName: usersTable.name,
+          })
+          .from(expensesTable)
+          .leftJoin(projectsTable, eq(projectsTable.id, expensesTable.projectId))
+          .leftJoin(usersTable, eq(usersTable.id, expensesTable.submittedById))
+          .where(eq(expensesTable.tenantId, tenantId))
+          .orderBy(desc(expensesTable.expenseDate)))
+          .filter((r) => !visibleProjectIds || (r.e.projectId != null && visibleProjectIds.has(Number(r.e.projectId))))
+          .filter((r) => r.e.status === "pending_approval" || r.e.status === "pending" || r.e.status === "submitted")
+          .map((r) => ({
+            id: r.e.id,
+            type: "expense" as const,
+            title: `Expense Claim: ${r.e.category.toUpperCase()} — ${r.e.billReferenceNumber || "Voucher"}`,
+            amount: Number(r.e.amount || 0),
+            category: r.e.category,
+            referenceNumber: r.e.billReferenceNumber || `EXP-${r.e.id}`,
+            projectId: r.e.projectId,
+            projectName: r.pName || "Project Float",
+            submittedBy: r.uName || "Field In-Charge",
+            date: r.e.expenseDate,
+            status: r.e.status,
+            receiptUrl: r.e.receiptUrl,
+            notes: r.e.description,
+          }))
+      : [];
+
+    // 4. Pending RA Bills (gated by finance module)
+    const pendingRaBills = hasModule("finance")
+      ? (await db
+          .select({
+            ra: raBillsTable,
+            pName: projectsTable.name,
+          })
+          .from(raBillsTable)
+          .leftJoin(projectsTable, eq(projectsTable.id, raBillsTable.projectId))
+          .where(eq(raBillsTable.tenantId, tenantId))
+          .orderBy(desc(raBillsTable.createdAt)))
+          .filter((r) => !visibleProjectIds || (r.ra.projectId != null && visibleProjectIds.has(Number(r.ra.projectId))))
+          .filter((r) => ["submitted", "verified", "revision_requested"].includes(r.ra.status))
+          .map((r) => ({
+            id: r.ra.id,
+            type: "ra_bill" as const,
+            title: `RA Bill ${r.ra.billNumber}: ${r.ra.milestone || "Measurement Review"}`,
+            amount: Number(r.ra.amount || 0),
+            referenceNumber: r.ra.billNumber,
+            projectId: r.ra.projectId,
+            projectName: r.pName || "Project",
+            date: r.ra.createdAt,
+            status: r.ra.status,
+            notes: (r.ra as any).notes || r.ra.milestone || undefined,
+          }))
+      : [];
+
+    // 5. Pending Variation Orders (submitted / pm_approved, gated by finance module)
+    let pendingVariationOrders: any[] = [];
+    if (hasModule("finance")) {
+      const voRows = (await db
+        .select({
+          vo: variationOrdersTable,
+          pName: projectsTable.name,
+          uName: usersTable.name,
+        })
+        .from(variationOrdersTable)
+        .leftJoin(projectsTable, eq(projectsTable.id, variationOrdersTable.projectId))
+        .leftJoin(usersTable, eq(usersTable.id, variationOrdersTable.createdById))
+        .where(eq(variationOrdersTable.tenantId, tenantId))
+        .orderBy(desc(variationOrdersTable.createdAt)))
+        .filter((r) => !visibleProjectIds || (r.vo.projectId != null && visibleProjectIds.has(Number(r.vo.projectId))))
+        .filter((r) => r.vo.status === "submitted" || r.vo.status === "pm_approved");
+
+      const voIds = voRows.map((r) => r.vo.id);
+      const voItemsMap = new Map<number, any[]>();
+      if (voIds.length > 0) {
+        const voItems = await db
+          .select()
+          .from(variationOrderItemsTable)
+          .where(inArray(variationOrderItemsTable.voId, voIds));
+        for (const item of voItems) {
+          const list = voItemsMap.get(item.voId) || [];
+          list.push(item);
+          voItemsMap.set(item.voId, list);
+        }
+      }
+
+      pendingVariationOrders = voRows.map((r) => ({
+        id: r.vo.id,
+        type: "variation_order" as const,
+        title: `${r.vo.voNumber}: ${r.vo.title}`,
+        amount: Number(r.vo.totalAmount || 0),
+        projectId: r.vo.projectId,
+        projectName: r.pName || "Project",
+        submittedBy: r.uName || "Project Team",
+        date: r.vo.createdAt,
+        status: r.vo.status,
+        referenceNumber: r.vo.voNumber,
+        notes: r.vo.description,
+        reason: (r.vo as any).reason || undefined,
+        items: voItemsMap.get(r.vo.id) || [],
+      }));
+    }
+
+    // 6. Pending Measurement Books (submitted / verified, gated by finance module)
+    let pendingMeasurementBooks: any[] = [];
+    if (hasModule("finance")) {
+      const mbRows = (await db
+        .select({
+          mb: measurementBooksTable,
+          pName: projectsTable.name,
+          uName: usersTable.name,
+        })
+        .from(measurementBooksTable)
+        .leftJoin(projectsTable, eq(projectsTable.id, measurementBooksTable.projectId))
+        .leftJoin(usersTable, eq(usersTable.id, measurementBooksTable.subcontractorId))
+        .where(eq(measurementBooksTable.tenantId, tenantId))
+        .orderBy(desc(measurementBooksTable.createdAt)))
+        .filter((r) => !visibleProjectIds || (r.mb.projectId != null && visibleProjectIds.has(Number(r.mb.projectId))))
+        .filter((r) => r.mb.status === "submitted" || r.mb.status === "verified");
+
+      const mbIds = mbRows.map((r) => r.mb.id);
+      const mbItemsMap = new Map<number, any[]>();
+      if (mbIds.length > 0) {
+        const mbItems = await db
+          .select()
+          .from(measurementBookItemsTable)
+          .where(inArray(measurementBookItemsTable.mbId, mbIds));
+        for (const item of mbItems) {
+          const list = mbItemsMap.get(item.mbId) || [];
+          list.push(item);
+          mbItemsMap.set(item.mbId, list);
+        }
+      }
+
+      pendingMeasurementBooks = mbRows.map((r) => {
+        const items = mbItemsMap.get(r.mb.id) || [];
+        const totalQty = items.reduce((sum, it) => sum + Number(it.calculatedQty || 0) * (it.isDeduction ? -1 : 1), 0);
         return {
-          id: r.mr.id,
-          type: "material_request" as const,
-          title: r.mr.title || `MR# ${r.mr.id}` || "Material Requisition",
-          projectId: r.mr.projectId,
-          projectName: r.pName || "Site Warehouse",
-          submittedBy: r.uName || "Site Store",
-          date: r.mr.createdAt,
-          status: r.mr.status,
-          requiredDate: r.mr.requiredByDate,
-          itemsCount: items.length > 0 ? items.length : 1,
+          id: r.mb.id,
+          type: "measurement_book" as const,
+          title: `Measurement Book ${r.mb.mbNumber}`,
+          amount: 0,
+          projectId: r.mb.projectId,
+          projectName: r.pName || "Project",
+          submittedBy: r.uName || "Site Team / Subcontractor",
+          date: r.mb.date || r.mb.createdAt,
+          status: r.mb.status,
+          referenceNumber: r.mb.mbNumber,
+          notes: r.mb.date ? `Measured on ${r.mb.date} · ${items.length} line item(s) · Net Qty ${totalQty.toFixed(2)}` : undefined,
           items,
-          notes: r.mr.description,
         };
       });
+    }
 
-    // 3. Pending Field Expenses
-    const expenseRows = await db
-      .select({
-        e: expensesTable,
-        pName: projectsTable.name,
-        uName: usersTable.name,
-      })
-      .from(expensesTable)
-      .leftJoin(projectsTable, eq(projectsTable.id, expensesTable.projectId))
-      .leftJoin(usersTable, eq(usersTable.id, expensesTable.submittedById))
-      .where(eq(expensesTable.tenantId, tenantId))
-      .orderBy(desc(expensesTable.expenseDate));
-
-    const pendingExpenses = expenseRows
-      .filter((r) => !visibleProjectIds || (r.e.projectId != null && visibleProjectIds.has(Number(r.e.projectId))))
-      .filter((r) => r.e.status === "pending_approval" || r.e.status === "pending" || r.e.status === "submitted")
-      .map((r) => ({
-        id: r.e.id,
-        type: "expense" as const,
-        title: `Expense Claim: ${r.e.category.toUpperCase()} — ${r.e.billReferenceNumber || "Voucher"}`,
-        amount: Number(r.e.amount || 0),
-        category: r.e.category,
-        projectId: r.e.projectId,
-        projectName: r.pName || "Site Float",
-        submittedBy: r.uName || "Site In-Charge",
-        date: r.e.expenseDate,
-        status: r.e.status,
-        receiptUrl: r.e.receiptUrl,
-        notes: r.e.description,
-      }));
-
-    // 4. Pending RA Bills (Client Bills requiring PM verification)
-    const raRows = await db
-      .select({
-        ra: raBillsTable,
-        pName: projectsTable.name,
-      })
-      .from(raBillsTable)
-      .leftJoin(projectsTable, eq(projectsTable.id, raBillsTable.projectId))
-      .where(eq(raBillsTable.tenantId, tenantId))
-      .orderBy(desc(raBillsTable.createdAt));
-
-    const pendingRaBills = raRows
-      .filter((r) => !visibleProjectIds || (r.ra.projectId != null && visibleProjectIds.has(Number(r.ra.projectId))))
-      .filter((r) =>
-        ["submitted", "verified", "revision_requested"].includes(r.ra.status)
-      )
-      .map((r) => ({
-        id: r.ra.id,
-        type: "ra_bill" as const,
-        title: `RA Bill ${r.ra.billNumber}: ${r.ra.milestone || "Measurement Review"}`,
-        amount: Number(r.ra.amount || 0),
-        projectId: r.ra.projectId,
-        projectName: r.pName || "Site",
-        date: r.ra.createdAt,
-        status: r.ra.status,
-      }));
+    // 7. Tasks submitted for PM / QC review ("review" status)
+    const tasksAwaitingReview = hasModule("tasks")
+      ? (await db
+          .select({
+            t: tasksTable,
+            pName: projectsTable.name,
+            uName: usersTable.name,
+          })
+          .from(tasksTable)
+          .innerJoin(projectsTable, eq(projectsTable.id, tasksTable.projectId))
+          .leftJoin(usersTable, eq(usersTable.id, tasksTable.assignedToId))
+          .where(and(eq(projectsTable.tenantId, tenantId), eq(tasksTable.status, "review")))
+          .orderBy(desc(tasksTable.id)))
+          .filter((r) => !visibleProjectIds || visibleProjectIds.has(Number(r.t.projectId)))
+          .map((r) => {
+            const descText = String(r.t.description || "");
+            const qtyMatch = descText.match(/\[Measured Qty:\s*([^\]]+)\]/i);
+            return {
+              id: r.t.id,
+              type: "task_review" as const,
+              title: r.t.title,
+              description: descText.replace(/\n?\[Measured Qty:\s*[^\]]+\]/gi, "").trim(),
+              measuredQty: qtyMatch?.[1]?.trim() || null,
+              projectId: r.t.projectId,
+              projectName: r.pName || "Project",
+              submittedBy: r.uName || "Site Engineer",
+              assignedToId: r.t.assignedToId,
+              priority: r.t.priority || "medium",
+              progress: Number(r.t.progress || 0),
+              startDate: r.t.startDate,
+              endDate: r.t.endDate,
+              status: r.t.status,
+              date: r.t.endDate || new Date().toISOString(),
+            };
+          })
+      : [];
 
     const totalCount =
-      pendingDprs.length + pendingMrs.length + pendingExpenses.length + pendingRaBills.length;
+      pendingDprs.length +
+      pendingMrs.length +
+      pendingExpenses.length +
+      pendingRaBills.length +
+      pendingVariationOrders.length +
+      pendingMeasurementBooks.length +
+      tasksAwaitingReview.length;
 
     res.json({
       totalCount,
@@ -1573,6 +1798,9 @@ router.get("/approvals/summary", async (req, res): Promise<void> => {
       materialRequests: pendingMrs,
       expenses: pendingExpenses,
       raBills: pendingRaBills,
+      variationOrders: pendingVariationOrders,
+      measurementBooks: pendingMeasurementBooks,
+      tasksAwaitingReview,
     });
   } catch (err: any) {
     sendRouteError(res, err, "field-ops", "Unable to complete the site operation. Please check your entries and try again.");

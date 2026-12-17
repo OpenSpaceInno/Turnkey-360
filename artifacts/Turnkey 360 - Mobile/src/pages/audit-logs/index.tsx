@@ -6,7 +6,7 @@ import { format } from "date-fns";
 import { Download } from "lucide-react";
 
 export default function AuditLogs() {
-  const { data: logs, isLoading } = useListAuditLogs();
+  const { data: logs, isLoading, isError, refetch } = useListAuditLogs();
 
   const [search, setSearch] = useState("");
   const [dateFrom, setDateFrom] = useState("");
@@ -40,15 +40,24 @@ export default function AuditLogs() {
     });
   }, [logs, search, dateFrom, dateTo, activityFilter]);
 
+  const escapeCsvCell = (raw: unknown) => {
+    let s = String(raw ?? "");
+    if (/^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`;
+    }
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+
   const exportCsv = () => {
     const header = "Timestamp,User,Activity,Resource,Status\n";
     const rows = filteredLogs
-      .map(
-        (l) =>
-          `"${l.createdAt}","${l.userId}","${l.activity}","${l.resourceType}","${(l as any).status ?? ""}"`
+      .map((l) =>
+        [l.createdAt, l.userId, l.activity, l.resourceType, (l as any).status ?? ""]
+          .map(escapeCsvCell)
+          .join(","),
       )
       .join("\n");
-    const blob = new Blob([header + rows], { type: "text/csv" });
+    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -58,7 +67,21 @@ export default function AuditLogs() {
   };
 
   if (isLoading) {
-    return <div className="p-6">Loading audit logs...</div>;
+    return (
+      <div className="space-y-3 p-6">
+        <div className="h-8 w-48 rounded bg-muted animate-pulse" />
+        <div className="h-64 rounded-lg bg-muted/60 animate-pulse" />
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="p-6 text-center space-y-2 border rounded-lg bg-destructive/5 border-destructive/30">
+        <p className="text-sm font-medium text-destructive">Failed to load audit logs.</p>
+        <Button size="sm" variant="outline" onClick={() => void refetch()}>Retry</Button>
+      </div>
+    );
   }
 
   return (

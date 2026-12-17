@@ -239,6 +239,7 @@ export async function syncBudgetActuals(
   costCode: string,
   deltaAmount: number,
   fallbackDescription: string,
+  budgetItemId?: number | null,
 ): Promise<void> {
   if (!projectId || !Number.isFinite(deltaAmount) || deltaAmount === 0) return;
   const items = await db
@@ -247,6 +248,7 @@ export async function syncBudgetActuals(
     .where(eq(budgetItemsTable.projectId, projectId));
 
   const target =
+    (budgetItemId ? items.find((b) => Number(b.id) === Number(budgetItemId)) : undefined) ||
     items.find((b) => b.costCode.toUpperCase() === costCode.toUpperCase()) ||
     items.find((b) =>
       costCode === "MAT"

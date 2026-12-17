@@ -15,6 +15,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { ResolvedImage } from "@/components/common/ResolvedImage";
 import { COUNTRY_CURRENCY_PRESETS, resolveCurrencySymbolForCode } from "@/lib/currency";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import {
   Building2,
   FileText,
@@ -91,9 +92,8 @@ export function CompanyInfoTab() {
   const { data: company, isLoading } = useQuery<CompanySettingsData>({
     queryKey: ["/api/settings/company"],
     queryFn: async () => {
-      const res = await fetch("/api/settings/company");
-      if (!res.ok) throw new Error("Failed to load company profile");
-      return res.json();
+      const res = await fetch("/api/settings/company", { credentials: "include" });
+      return parseJsonResponseSafely<CompanySettingsData>(res);
     },
   });
 
@@ -158,11 +158,11 @@ export function CompanyInfoTab() {
       const res = await fetch("/api/settings/company", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify(form),
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to save company settings");
+      const data = await parseJsonResponseSafely<CompanySettingsData>(res);
 
       toast({
         title: "Company Settings Saved",
@@ -177,7 +177,7 @@ export function CompanyInfoTab() {
     } catch (err: any) {
       toast({
         title: "Save Failed",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
         variant: "destructive",
       });
     } finally {

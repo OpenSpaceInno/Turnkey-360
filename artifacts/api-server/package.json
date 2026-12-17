@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "cross-env NODE_ENV=development PORT=3000 pnpm run build && pnpm run start",
+    "dev": "cross-env NODE_ENV=development PORT=3000 pnpm run build && cross-env NODE_ENV=development PORT=3000 node --enable-source-maps ./dist/index.mjs",
     "build": "node ./build.mjs",
-    "start": "cross-env PORT=3000 node --enable-source-maps ./dist/index.mjs",
+    "start": "cross-env NODE_ENV=production PORT=3000 node --enable-source-maps ./dist/index.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs"
   },

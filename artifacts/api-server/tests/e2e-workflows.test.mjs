@@ -94,9 +94,10 @@ test("End-to-End 7-Chain MySQL Workflow Suite (Lead -> Project -> Procurement ->
     const svPatch = await apiJson("PATCH", `/site-visits/${svRes.json.id}`, { status: "completed" });
     assert.equal(svPatch.status, 200);
 
+    const pngBuf = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(1016, 0x41)]);
     const drwUp = await apiJson("POST", "/upload", {
       filename: "e2e-floorplan.png",
-      base64Data: `data:image/png;base64,${Buffer.alloc(1024, 0x41).toString("base64")}`,
+      base64Data: `data:image/png;base64,${pngBuf.toString("base64")}`,
       contentType: "image/png",
     });
     assert.equal(drwUp.status, 201);

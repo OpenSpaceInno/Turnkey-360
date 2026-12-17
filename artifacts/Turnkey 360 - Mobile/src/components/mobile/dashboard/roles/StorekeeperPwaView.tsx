@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { PwaKpiGrid, PwaKpiItem } from "../PwaKpiGrid";
 import { PwaActionRequiredList, PwaActionItem } from "../PwaActionRequiredList";
 import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
+import { MyMaterialRequestsCard } from "@/components/field/MyMaterialRequestsCard";
 import { NoProjectAssignedCard } from "@/components/mobile/NoProjectAssignedCard";
 import { Link, useLocation } from "wouter";
 import { useToast } from "@/hooks/use-toast";
@@ -344,6 +345,13 @@ export function StorekeeperPwaView({
         compact
         maxItems={3}
         title="My Store Expense Requests"
+      />
+
+      <MyMaterialRequestsCard
+        projectId={projectId}
+        compact
+        maxItems={3}
+        title="Store Material Indents"
       />
 
       {/* Receive GRN Modal */}

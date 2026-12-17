@@ -1,14 +1,21 @@
 import crypto from "node:crypto";
 
-const JWT_SECRET =
-  process.env.JWT_SECRET ||
-  (process.env.NODE_ENV === "production"
-    ? crypto.randomBytes(32).toString("hex")
-    : "kanak-turnkey-dev-secret-key");
+const DEV_FALLBACK_SECRET = "kanak-turnkey-dev-secret-key";
+const rawJwtSecret = (process.env.JWT_SECRET || "").trim();
 
-if (process.env.NODE_ENV === "production" && !process.env.JWT_SECRET) {
-  console.warn("[SECURITY] JWT_SECRET env var is not set in production; using ephemeral per-boot secret.");
+if (
+  process.env.NODE_ENV === "production" &&
+  (!rawJwtSecret ||
+    rawJwtSecret === DEV_FALLBACK_SECRET ||
+    rawJwtSecret.includes("replace-with-a") ||
+    rawJwtSecret.length < 32)
+) {
+  throw new Error(
+    "[SECURITY] JWT_SECRET must be set to a strong non-placeholder secret (minimum 32 characters) in production.",
+  );
 }
+
+const JWT_SECRET = rawJwtSecret || DEV_FALLBACK_SECRET;
 
 export interface JwtPayload {
   sub: number;

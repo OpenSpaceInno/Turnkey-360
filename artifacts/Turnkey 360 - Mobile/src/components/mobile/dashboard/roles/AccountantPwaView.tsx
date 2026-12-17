@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   useGetDashboardSummary,
   useListRaBills,
@@ -7,17 +7,16 @@ import {
 import { Link } from "wouter";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { formatMoney } from "@/lib/currency";
+import { parseJsonResponseSafely } from "@/lib/authFetch";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { PwaKpiGrid, PwaKpiItem } from "../PwaKpiGrid";
-import { MobileApprovalCard } from "@/components/mobile/MobileApprovalCard";
-import { useToast } from "@/hooks/use-toast";
+import { ExpenseWorkflowPanel } from "@/components/field/ExpenseWorkflowPanel";
+import { VendorApActionList } from "@/components/field/VendorApActionList";
 import {
   Calculator,
   Banknote,
   Receipt,
-  CheckCircle2,
   ShieldCheck,
   ArrowUpRight,
 } from "lucide-react";
@@ -31,58 +30,24 @@ interface AccountantPwaViewProps {
 }
 
 export function AccountantPwaView(_props: AccountantPwaViewProps) {
-  const { toast } = useToast();
-  const { taxConfig } = useTenantConfig();
-  const queryClient = useQueryClient();
+  const { taxConfig, terminology } = useTenantConfig();
+  const siteLabel = terminology.siteLabel || "Site";
   const { data: summary } = useGetDashboardSummary();
-  const { data: raBillsRaw, refetch: refetchRa } = useListRaBills();
-  const { data: expensesRaw, refetch: refetchExpenses } = useListExpenses();
+  const { data: raBillsRaw } = useListRaBills();
+  const { data: expensesRaw } = useListExpenses();
 
-  const { data: vendorInvoicesRaw, refetch: refetchVendorInvoices } = useQuery<any[]>({
+  const { data: vendorInvoicesRaw } = useQuery<any[]>({
     queryKey: ["vendor_invoices"],
     queryFn: async () => {
       const res = await fetch("/api/vendor-invoices", { credentials: "include" });
-      return res.ok ? res.json() : [];
+      if (!res.ok) return [];
+      const data = await parseJsonResponseSafely<any[]>(res);
+      return Array.isArray(data) ? data : [];
     },
   });
   const raBills = Array.isArray(raBillsRaw) ? raBillsRaw : [];
   const expenses = Array.isArray(expensesRaw) ? expensesRaw : [];
   const vendorInvoices = Array.isArray(vendorInvoicesRaw) ? vendorInvoicesRaw : [];
-
-  const handleVendorAction = async (id: number, endpoint: "match" | "approve" | "process-payment") => {
-    try {
-      const res = await fetch(`/api/vendor-invoices/${id}/${endpoint}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify(endpoint === "process-payment" ? { paymentReference: `NEFT-${Date.now().toString().slice(-6)}` } : {}),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json.error || "Vendor invoice action failed");
-      toast({ title: "AP Ledger Updated", description: `Action (${endpoint}) completed.` });
-      refetchVendorInvoices();
-      queryClient.invalidateQueries();
-    } catch (err: any) {
-      toast({ title: "Action Failed", description: err?.message, variant: "destructive" });
-    }
-  };
-
-  const handleSettleExpense = async (id: number) => {
-    try {
-      const res = await fetch(`/api/expenses/${id}/settle`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({}),
-      });
-      if (!res.ok) throw new Error("Failed to settle expense");
-      toast({ title: "Expense Settled", description: `EXP-${String(id).padStart(4, "0")} marked settled.` });
-      refetchExpenses();
-      queryClient.invalidateQueries();
-    } catch (err: any) {
-      toast({ title: "Settlement Failed", description: err?.message, variant: "destructive" });
-    }
-  };
 
   const totalInvoiced = Number(summary?.financials?.totalInvoiced || 0);
   const totalPaid = Number(summary?.financials?.totalPaid || 0);
@@ -157,7 +122,7 @@ export function AccountantPwaView(_props: AccountantPwaViewProps) {
 
       <PwaKpiGrid items={kpis} columns={3} />
 
-      {/* Pending Vendor Bills (Top 3) */}
+      {/* Pending Vendor Bills (Top 3 via shared VendorApActionList) */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
@@ -168,111 +133,21 @@ export function AccountantPwaView(_props: AccountantPwaViewProps) {
             View All <ArrowUpRight className="w-3.5 h-3.5" />
           </Link>
         </div>
-        {pendingVendorBills.length === 0 ? (
-          <Card className="rounded-xl border-dashed">
-            <CardContent className="p-4 text-center text-xs text-muted-foreground">
-              <CheckCircle2 className="w-5 h-5 text-emerald-500 mx-auto mb-1" />
-              All vendor bills settled.
-            </CardContent>
-          </Card>
-        ) : (
-          pendingVendorBills.slice(0, 3).map((vi: any) => (
-            <Card key={vi.id} className="rounded-xl border-border/80">
-              <CardContent className="p-3.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <p className="font-mono text-xs font-bold">{vi.invoiceNumber || `VINV-${vi.id}`}</p>
-                    <p className="text-[11px] text-muted-foreground">{vi.vendorName || `Vendor #${vi.vendorId}`}</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="font-mono text-xs font-bold">{INR(Number(vi.amount || 0))}</p>
-                    <Badge variant="outline" className="text-[10px] capitalize">
-                      {vi.status}
-                    </Badge>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 pt-1">
-                  {vi.status === "received" && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="flex-1 h-9 rounded-xl text-xs font-semibold"
-                      onClick={() => handleVendorAction(vi.id, "match")}
-                    >
-                      Run 3-Way Match
-                    </Button>
-                  )}
-                  {vi.status === "matched" && (
-                    <Button
-                      size="sm"
-                      className="flex-1 h-9 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white"
-                      onClick={() => handleVendorAction(vi.id, "approve")}
-                    >
-                      Approve AP Bill
-                    </Button>
-                  )}
-                  {["approved", "approved_for_payment", "scheduled", "payment_scheduled"].includes(String(vi.status || "")) && (
-                    <Button
-                      size="sm"
-                      className="flex-1 h-9 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
-                      onClick={() => handleVendorAction(vi.id, "process-payment")}
-                    >
-                      Process Payout
-                    </Button>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-          ))
-        )}
+        <VendorApActionList vendorInvoices={pendingVendorBills.slice(0, 3)} />
       </div>
 
-      {/* Site Expenses Approval / Settle */}
+      {/* Site Expenses Approval / Settle (via shared ExpenseWorkflowPanel) */}
       {actionableExpenses.length > 0 && (
         <div className="space-y-2">
           <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-            Site Expense Claims ({actionableExpenses.length})
+            {siteLabel} Expense Claims ({actionableExpenses.length})
           </h3>
-          {actionableExpenses.slice(0, 2).map((e: any) =>
-            (e.status === "approved" || e.status === "approved_for_payment") ? (
-              <Card key={e.id} className="rounded-xl border-emerald-300/60">
-                <CardContent className="p-3 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="font-bold text-xs truncate">{e.description || e.title || "Petty Cash Voucher"}</p>
-                    <p className="text-[11px] text-muted-foreground">
-                      Approved by PM • {INR(Number(e.amount || 0))}
-                    </p>
-                  </div>
-                  <Button
-                    size="sm"
-                    onClick={() => handleSettleExpense(e.id)}
-                    className="h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs shrink-0"
-                  >
-                    Mark Settled
-                  </Button>
-                </CardContent>
-              </Card>
-            ) : (
-              <MobileApprovalCard
-                key={e.id}
-                item={{
-                  id: e.id,
-                  type: "expense",
-                  title: e.description || e.title || "Site Expense Claim",
-                  referenceNumber: `EXP-${String(e.id).padStart(4, "0")}`,
-                  projectName: e.projectName,
-                  requesterOrVendor: e.submittedByName || "Site Staff",
-                  amountOrQuantity: INR(Number(e.amount || 0)),
-                  status: e.status,
-                  details: e.notes,
-                }}
-                onActionComplete={() => {
-                  refetchExpenses();
-                  queryClient.invalidateQueries();
-                }}
-              />
-            )
-          )}
+          <ExpenseWorkflowPanel
+            expenses={actionableExpenses}
+            maxItems={3}
+            showFilters={false}
+            compact
+          />
         </div>
       )}
 

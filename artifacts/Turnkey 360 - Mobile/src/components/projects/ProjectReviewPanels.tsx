@@ -43,6 +43,18 @@ export interface FinancialHikeUpAlert {
   message: string;
 }
 
+export interface BudgetCategoryBreakdown {
+  id: number;
+  costCode: string;
+  description: string;
+  budgeted: number;
+  committed: number;
+  actual: number;
+  projectedSpend: number;
+  variance: number;
+  overrunPercent: number;
+}
+
 export interface ProjectFinancialSnapshot {
   projectId: number;
   projectName?: string;
@@ -82,6 +94,7 @@ export interface ProjectFinancialSnapshot {
   netCashFlow: number;
   healthStatus: "healthy" | "watch" | "overrun";
   hikeUpAlerts: FinancialHikeUpAlert[];
+  categoryBreakdown?: BudgetCategoryBreakdown[];
 }
 
 function HealthBadge({ status }: { status?: string }) {
@@ -425,6 +438,41 @@ export function ProjectFinancialComparisonPanel({
               </div>
             </div>
           </div>
+
+          {Array.isArray(financials.categoryBreakdown) && financials.categoryBreakdown.length > 0 && (
+            <div className="rounded-xl border p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-foreground">
+                  Trade / Cost-Head Variance
+                </p>
+                <span className="text-[11px] text-muted-foreground">
+                  Budgeted vs. Committed + Actual per BOQ / Cost Head
+                </span>
+              </div>
+              <div className="divide-y text-xs">
+                {financials.categoryBreakdown.map((cat) => (
+                  <div key={cat.id} className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                    <div className="min-w-0">
+                      <span className="font-mono text-[11px] font-bold text-primary mr-1.5">{cat.costCode}</span>
+                      <span className="font-medium text-foreground">{cat.description}</span>
+                    </div>
+                    <div className="flex items-center gap-3 font-mono text-[11px] shrink-0">
+                      <span className="text-muted-foreground">Budget: {formatMoney(cat.budgeted)}</span>
+                      <span className="text-foreground">Exposure: {formatMoney(cat.projectedSpend)}</span>
+                      <span
+                        className={cn(
+                          "font-bold",
+                          cat.variance < 0 ? "text-destructive" : "text-emerald-600",
+                        )}
+                      >
+                        {cat.variance < 0 ? `Over ${formatMoney(Math.abs(cat.variance))}` : `Left ${formatMoney(cat.variance)}`}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

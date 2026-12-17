@@ -36,11 +36,13 @@ import {
 import { format } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 
 import { QuickPunchDialog } from "@/components/field/QuickPunchDialog";
 import { QuickMaterialRequestDialog } from "@/components/field/QuickMaterialRequestDialog";
 import { QuickExpenseDialog } from "@/components/field/QuickExpenseDialog";
 import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
+import { MyMaterialRequestsCard } from "@/components/field/MyMaterialRequestsCard";
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 
 const DEFAULT_ACTIVITY_PRESETS = [
@@ -67,7 +69,9 @@ export function SupervisorFieldHub() {
   const queryClient = useQueryClient();
   const { data: user } = useGetCurrentUser();
   const { data: projects, isLoading: loadingProjects } = useListProjects();
-  const { presets } = useTenantConfig();
+  const { presets, isModuleEnabled } = useTenantConfig();
+  const procurementEnabled = isModuleEnabled("procurement");
+  const financeEnabled = isModuleEnabled("finance");
 
   const activityPresets = useMemo(() => {
     const custom = presets?.activities;
@@ -162,10 +166,10 @@ export function SupervisorFieldHub() {
     queryKey: ["supervisor-summary", currentProjectId],
     queryFn: async () => {
       const res = await fetch(
-        `/api/field/supervisor-summary?projectId=${currentProjectId}`
+        `/api/field/supervisor-summary?projectId=${currentProjectId}`,
+        { credentials: "include" }
       );
-      if (!res.ok) throw new Error("Failed to load supervisor gang data");
-      return res.json();
+      return parseJsonResponseSafely<any>(res);
     },
     enabled: !!currentProjectId,
   });
@@ -177,6 +181,7 @@ export function SupervisorFieldHub() {
       const res = await fetch("/api/field/supervisor-log", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           projectId: currentProjectId,
           gangHeadcount: {
@@ -199,11 +204,7 @@ export function SupervisorFieldHub() {
           notes: workNotes || `Muster of ${totalWorkers} workers on site.`,
         }),
       });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Failed to log muster");
-      }
-      return res.json();
+      return parseJsonResponseSafely<any>(res);
     },
     onSuccess: (data) => {
       toast({
@@ -216,7 +217,7 @@ export function SupervisorFieldHub() {
       toast({
         variant: "destructive",
         title: "Submission Failed",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
       });
     },
   });
@@ -346,197 +347,45 @@ export function SupervisorFieldHub() {
           </div>
         </CardHeader>
         <CardContent className="px-4 pb-4 space-y-2.5">
-          {/* Masons */}
-          <div className="flex items-center justify-between bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-            <div className="flex items-center gap-2.5">
-              <span className="text-xl">🧱</span>
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Masons (Civil)</p>
-                <p className="text-[11px] text-slate-500">Brick, block & plaster</p>
+          {[
+            { label: presets?.trades?.[0] || "Trade Lead / Masonry", desc: "Primary execution gang", icon: "🧱", val: masons, set: setMasons },
+            { label: presets?.trades?.[1] || "Carpenters / Joinery", desc: "Fabrication, formwork & staging", icon: "🪚", val: carpenters, set: setCarpenters },
+            { label: presets?.trades?.[2] || "Fabrication / Steel", desc: "Cutting, fitting & structural fixing", icon: "🔩", val: barBenders, set: setBarBenders },
+            { label: presets?.trades?.[3] || "Finishing & Polish", desc: "Surface coating & detailing", icon: "🎨", val: painters, set: setPainters },
+            { label: presets?.trades?.[4] || "MEP / Systems", desc: "Electrical, plumbing & controls", icon: "⚡", val: electricians, set: setElectricians },
+            { label: presets?.trades?.[5] || "Helpers / Support", desc: "Material handling & logistics", icon: "👷", val: helpers, set: setHelpers },
+          ].map((tradeRow, idx) => (
+            <div key={idx} className="flex items-center justify-between bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <span className="text-xl">{tradeRow.icon}</span>
+                <div>
+                  <p className="text-sm font-semibold text-slate-800">{tradeRow.label}</p>
+                  <p className="text-[11px] text-slate-500">{tradeRow.desc}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-9 w-9 p-0 rounded-full bg-white border-slate-300 text-slate-700"
+                  onClick={() => tradeRow.set(Math.max(0, tradeRow.val - 1))}
+                >
+                  <Minus className="h-4 w-4" />
+                </Button>
+                <span className="w-8 text-center font-bold text-base text-slate-900">
+                  {tradeRow.val}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-9 w-9 p-0 rounded-full bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100"
+                  onClick={() => tradeRow.set(tradeRow.val + 1)}
+                >
+                  <Plus className="h-4 w-4" />
+                </Button>
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-white border-slate-300 text-slate-700"
-                onClick={() => setMasons(Math.max(0, masons - 1))}
-              >
-                <Minus className="h-4 w-4" />
-              </Button>
-              <span className="w-8 text-center font-bold text-base text-slate-900">
-                {masons}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100"
-                onClick={() => setMasons(masons + 1)}
-              >
-                <Plus className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-
-          {/* Carpenters */}
-          <div className="flex items-center justify-between bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-            <div className="flex items-center gap-2.5">
-              <span className="text-xl">🪚</span>
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Carpenters / Shuttering</p>
-                <p className="text-[11px] text-slate-500">Formwork & staging</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-white border-slate-300 text-slate-700"
-                onClick={() => setCarpenters(Math.max(0, carpenters - 1))}
-              >
-                <Minus className="h-4 w-4" />
-              </Button>
-              <span className="w-8 text-center font-bold text-base text-slate-900">
-                {carpenters}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100"
-                onClick={() => setCarpenters(carpenters + 1)}
-              >
-                <Plus className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-
-          {/* Bar Benders */}
-          <div className="flex items-center justify-between bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-            <div className="flex items-center gap-2.5">
-              <span className="text-xl">🔩</span>
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Bar Benders (Steel)</p>
-                <p className="text-[11px] text-slate-500">Rebar cutting & tying</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-white border-slate-300 text-slate-700"
-                onClick={() => setBarBenders(Math.max(0, barBenders - 1))}
-              >
-                <Minus className="h-4 w-4" />
-              </Button>
-              <span className="w-8 text-center font-bold text-base text-slate-900">
-                {barBenders}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100"
-                onClick={() => setBarBenders(barBenders + 1)}
-              >
-                <Plus className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-
-          {/* Painters */}
-          <div className="flex items-center justify-between bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-            <div className="flex items-center gap-2.5">
-              <span className="text-xl">🎨</span>
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Painters & Polishers</p>
-                <p className="text-[11px] text-slate-500">Primer, putty & coat</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-white border-slate-300 text-slate-700"
-                onClick={() => setPainters(Math.max(0, painters - 1))}
-              >
-                <Minus className="h-4 w-4" />
-              </Button>
-              <span className="w-8 text-center font-bold text-base text-slate-900">
-                {painters}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100"
-                onClick={() => setPainters(painters + 1)}
-              >
-                <Plus className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-
-          {/* Electricians & Plumbers */}
-          <div className="flex items-center justify-between bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-            <div className="flex items-center gap-2.5">
-              <span className="text-xl">⚡</span>
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Electricians & MEP</p>
-                <p className="text-[11px] text-slate-500">Wiring, piping & fixings</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-white border-slate-300 text-slate-700"
-                onClick={() => setElectricians(Math.max(0, electricians - 1))}
-              >
-                <Minus className="h-4 w-4" />
-              </Button>
-              <span className="w-8 text-center font-bold text-base text-slate-900">
-                {electricians}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100"
-                onClick={() => setElectricians(electricians + 1)}
-              >
-                <Plus className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-
-          {/* Helpers / Unskilled */}
-          <div className="flex items-center justify-between bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-            <div className="flex items-center gap-2.5">
-              <span className="text-xl">👷</span>
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Helpers / Unskilled</p>
-                <p className="text-[11px] text-slate-500">Material shifting & housekeeping</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-white border-slate-300 text-slate-700"
-                onClick={() => setHelpers(Math.max(0, helpers - 1))}
-              >
-                <Minus className="h-4 w-4" />
-              </Button>
-              <span className="w-8 text-center font-bold text-base text-slate-900">
-                {helpers}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 w-9 p-0 rounded-full bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100"
-                onClick={() => setHelpers(helpers + 1)}
-              >
-                <Plus className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
+          ))}
         </CardContent>
       </Card>
 
@@ -722,12 +571,24 @@ export function SupervisorFieldHub() {
         </button>
       </div>
 
-      <MySiteExpenseRequestsCard
-        projectId={currentProjectId ?? undefined}
-        compact
-        maxItems={4}
-        title="My Site Expense Requests"
-      />
+      {(financeEnabled || procurementEnabled) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {financeEnabled && (
+            <MySiteExpenseRequestsCard
+              projectId={currentProjectId ?? undefined}
+              compact
+              maxItems={4}
+            />
+          )}
+          {procurementEnabled && (
+            <MyMaterialRequestsCard
+              projectId={currentProjectId ?? undefined}
+              compact
+              maxItems={4}
+            />
+          )}
+        </div>
+      )}
 
       {/* ───────────────────────────────────────────────────────────────────────── */}
       {/* TODAY'S SITE MUSTER HISTORY FEED                                          */}

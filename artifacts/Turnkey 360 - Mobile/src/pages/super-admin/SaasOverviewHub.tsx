@@ -1,6 +1,6 @@
 import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { parseJsonResponseSafely } from "@/lib/authFetch";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +29,6 @@ export function SaasOverviewHub() {
     queryKey: ["super_admin_overview"],
     queryFn: async () => {
       const res = await fetch("/api/super-admin/overview", { credentials: "include" });
-      if (!res.ok) throw new Error("Failed to load SaaS platform overview");
       return parseJsonResponseSafely(res);
     },
   });
@@ -58,7 +57,7 @@ export function SaasOverviewHub() {
       });
       setLocation("/");
     } catch (err: any) {
-      toast({ title: "Switch failed", description: err.message, variant: "destructive" });
+      toast({ title: "Switch failed", description: formatFriendlyErrorMessage(err), variant: "destructive" });
     }
   };
 

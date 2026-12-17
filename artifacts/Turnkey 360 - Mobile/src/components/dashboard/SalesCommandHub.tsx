@@ -33,6 +33,7 @@ import {
   Clock,
 } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { format } from "date-fns";
 
 const INR = (v: number) => formatMoney(v);
@@ -40,6 +41,10 @@ const INR = (v: number) => formatMoney(v);
 const lakh = (v: number) => formatMoney(v, undefined, { compact: true });
 
 export function SalesCommandHub() {
+  const { terminology } = useTenantConfig();
+  const siteLabel = terminology.siteLabel || "Site";
+  const clientLabel = terminology.clientLabel || "Client";
+  const projectLabel = terminology.projectLabel || "Project";
   const { data: summary } = useGetDashboardSummary();
   const { data: leads = [] } = useListLeads();
   const [activeTab, setActiveTab] = useState("leads");
@@ -62,14 +67,14 @@ export function SalesCommandHub() {
                 <Target className="w-5 h-5" />
               </span>
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-                Pre-Construction & Sales Commercial Hub
+                Pre-Delivery &amp; Sales Commercial Hub
               </h1>
               <Badge variant="outline" className="text-xs bg-indigo-500/20 text-indigo-300 border-indigo-400/30">
                 VP Business Development
               </Badge>
             </div>
             <p className="text-xs sm:text-sm text-slate-300">
-              Client intake pipeline, site feasibility surveys, BOQ estimations, and conversion governance.
+              {clientLabel} intake pipeline, {siteLabel.toLowerCase()} feasibility assessments, estimations, and conversion governance.
             </p>
           </div>
 
@@ -113,7 +118,7 @@ export function SalesCommandHub() {
           </div>
 
           <div>
-            <span className="text-slate-400 block text-[11px]">Won Projects</span>
+            <span className="text-slate-400 block text-[11px]">Won {projectLabel}s</span>
             <span className="text-lg sm:text-xl font-bold text-emerald-400 font-mono">
               {won?.count ?? 0}
             </span>

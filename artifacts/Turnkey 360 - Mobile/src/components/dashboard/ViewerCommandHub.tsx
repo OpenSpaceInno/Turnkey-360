@@ -35,16 +35,25 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import { downloadAuthenticated } from "@/lib/authFetch";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
+import { ClientTransparencyView } from "@/components/field/ClientTransparencyView";
 import { useToast } from "@/hooks/use-toast";
 
 export function ViewerCommandHub() {
   const { toast } = useToast();
+  const { terminology, isModuleEnabled } = useTenantConfig();
+  const siteLabel = terminology.siteLabel || "Site";
+  const projectLabel = terminology.projectLabel || "Project";
+  const defectLabel = terminology.defectLabel || "Snag";
+  const clientPortalLabel = terminology.clientPortalLabel || "Client Portal";
   const { data: summary } = useGetDashboardSummary();
   const { data: projects = [] } = useListProjects();
   const { data: documents = [] } = useListDocuments();
   const { data: punchItems = [] } = useListPunchListItems();
 
-  const [activeTab, setActiveTab] = useState("projects");
+  const [activeTab, setActiveTab] = useState("portal");
+  const [selectedPortalProjectId, setSelectedPortalProjectId] = useState<number>(0);
+  const portalProjectId = selectedPortalProjectId || (projects[0] as any)?.id || 0;
 
   const resolvedSnags = punchItems.filter((i: any) => i.status === "resolved" || i.status === "closed");
   const complianceRate = punchItems.length > 0 ? Math.round((resolvedSnags.length / punchItems.length) * 100) : 100;
@@ -60,21 +69,21 @@ export function ViewerCommandHub() {
                 <Eye className="w-5 h-5" />
               </span>
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-                Project Transparency & Governance Overview
+                {projectLabel} Transparency &amp; {clientPortalLabel}
               </h1>
               <Badge variant="outline" className="text-xs bg-slate-800 text-slate-300 border-slate-700">
-                Stakeholder & Client Oversight
+                Stakeholder &amp; Client Oversight
               </Badge>
             </div>
             <p className="text-xs sm:text-sm text-slate-300">
-              Real-time executive oversight across construction milestones, approved GFC specifications, and site quality certification.
+              Real-time oversight across milestones, finish sign-offs, RFIs, billing transparency, and quality certification.
             </p>
           </div>
 
           <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
             <Link href="/projects">
               <Button size="sm" className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold rounded-xl gap-1.5 cursor-pointer shadow-sm">
-                <Briefcase className="w-4 h-4" /> All Projects
+                <Briefcase className="w-4 h-4" /> All {projectLabel}s
               </Button>
             </Link>
           </div>
@@ -83,7 +92,7 @@ export function ViewerCommandHub() {
         {/* Live Stakeholder Stats Bar */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-4 border-t border-slate-700/60 text-xs">
           <div>
-            <span className="text-slate-400 block text-[11px]">Active Sites</span>
+            <span className="text-slate-400 block text-[11px]">Active {siteLabel}s</span>
             <span className="text-lg sm:text-xl font-bold text-white font-mono">
               {projects.length}
             </span>
@@ -133,27 +142,66 @@ export function ViewerCommandHub() {
         <CardContent className="p-4 sm:p-5">
           <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
             <TabsList className="bg-muted/70 p-1 rounded-xl border border-border/80 flex-wrap h-auto gap-1">
+              <TabsTrigger value="portal" className="gap-1.5 text-xs font-bold">
+                <Eye className="w-3.5 h-3.5 text-primary" /> {clientPortalLabel} (RFIs &amp; Finishes)
+              </TabsTrigger>
+
               <TabsTrigger value="projects" className="gap-1.5 text-xs font-bold">
-                <Briefcase className="w-3.5 h-3.5" /> Project Portfolios
+                <Briefcase className="w-3.5 h-3.5" /> {projectLabel} Portfolios
                 <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
                   {projects.length}
                 </Badge>
               </TabsTrigger>
 
-              <TabsTrigger value="drawings" className="gap-1.5 text-xs font-bold">
-                <FileText className="w-3.5 h-3.5 text-blue-500" /> Approved GFC Drawings
-                <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
-                  {documents.length}
-                </Badge>
-              </TabsTrigger>
+              {isModuleEnabled("documents") && (
+                <TabsTrigger value="drawings" className="gap-1.5 text-xs font-bold">
+                  <FileText className="w-3.5 h-3.5 text-blue-500" /> Approved Drawings
+                  <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
+                    {documents.length}
+                  </Badge>
+                </TabsTrigger>
+              )}
 
-              <TabsTrigger value="snags" className="gap-1.5 text-xs font-bold">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" /> Quality & Handover Snags
-                <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
-                  {punchItems.length}
-                </Badge>
-              </TabsTrigger>
+              {isModuleEnabled("quality") && (
+                <TabsTrigger value="snags" className="gap-1.5 text-xs font-bold">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" /> {defectLabel}s &amp; Quality
+                  <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
+                    {punchItems.length}
+                  </Badge>
+                </TabsTrigger>
+              )}
             </TabsList>
+
+            {/* TAB 0: Client Portal Dossier, Finishes, RFIs & Billing */}
+            <TabsContent value="portal" className="space-y-3 pt-1">
+              {projects.length === 0 ? (
+                <div className="p-8 text-center text-xs text-muted-foreground border border-dashed rounded-xl">
+                  No {projectLabel.toLowerCase()}s assigned yet.
+                </div>
+              ) : (
+                <>
+                  {projects.length > 1 && (
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-medium text-muted-foreground">Viewing {projectLabel}:</span>
+                      <select
+                        value={portalProjectId}
+                        onChange={(e) => setSelectedPortalProjectId(Number(e.target.value))}
+                        className="h-8 px-3 rounded-lg border text-xs font-semibold bg-background"
+                      >
+                        {projects.map((p: any) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {portalProjectId > 0 && (
+                    <ClientTransparencyView projectId={portalProjectId} />
+                  )}
+                </>
+              )}
+            </TabsContent>
 
             {/* TAB 1: Projects */}
             <TabsContent value="projects" className="space-y-3 pt-1">

@@ -8,8 +8,11 @@ import {
   useListAuditLogs,
   useListTaskTemplates,
 } from "@workspace/api-client-react";
+import { NewLeadDialog } from "@/components/dialogs/create-dialogs";
+import { NewMeetingDialog } from "@/components/dialogs/communication-dialogs";
 import { canViewSalesCommercials } from "@/lib/role-navigation";
 import { parseJsonResponseSafely } from "@/lib/authFetch";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,6 +28,7 @@ import {
   Search,
   MapPin,
   ArrowUpRight,
+  Plus,
 } from "lucide-react";
 
 const INR = { format: (v: number) => formatMoney(v) };
@@ -48,11 +52,26 @@ export function MobileLeadsPage() {
     );
   }, [leads, search]);
 
+  const canCreateLead = ["super_admin", "admin", "sales_manager", "project_manager"].includes(
+    String(user?.activeRole || "")
+  );
+
   return (
     <div className="space-y-3.5 pb-6">
-      <div className="pt-1">
-        <h1 className="text-xl font-black tracking-tight text-foreground">Sales Leads</h1>
-        <p className="text-xs text-muted-foreground">{filtered.length} client enquiries</p>
+      <div className="flex items-center justify-between gap-2 pt-1">
+        <div>
+          <h1 className="text-xl font-black tracking-tight text-foreground">Sales Leads</h1>
+          <p className="text-xs text-muted-foreground">{filtered.length} client enquiries</p>
+        </div>
+        {canCreateLead && (
+          <NewLeadDialog
+            trigger={
+              <Button size="sm" className="h-9 rounded-xl px-3 text-xs font-semibold gap-1">
+                <Plus className="w-4 h-4" /> Lead
+              </Button>
+            }
+          />
+        )}
       </div>
 
       <div className="relative">
@@ -133,9 +152,18 @@ export function MobileMeetingsPage() {
 
   return (
     <div className="space-y-3.5 pb-6">
-      <div className="pt-1">
-        <h1 className="text-xl font-black tracking-tight text-foreground">Meetings &amp; MOM</h1>
-        <p className="text-xs text-muted-foreground">{filtered.length} scheduled or logged meetings</p>
+      <div className="flex items-center justify-between gap-2 pt-1">
+        <div>
+          <h1 className="text-xl font-black tracking-tight text-foreground">Meetings &amp; MOM</h1>
+          <p className="text-xs text-muted-foreground">{filtered.length} scheduled or logged meetings</p>
+        </div>
+        <NewMeetingDialog
+          trigger={
+            <Button size="sm" className="h-9 rounded-xl px-3 text-xs font-semibold gap-1">
+              <Plus className="w-4 h-4" /> Schedule
+            </Button>
+          }
+        />
       </div>
 
       <div className="relative">
@@ -187,13 +215,17 @@ export function MobileMeetingsPage() {
 }
 
 export function MobileBranchesPage() {
-  const { data: branches = [], isLoading } = useQuery<any[]>({
-    queryKey: ["branches_list"],
+  const { taxConfig, terminology } = useTenantConfig();
+  const taxIdLabel = taxConfig.taxIdLabel || "Tax ID";
+  const siteLabel = terminology.siteLabel || "Site";
+  const { data: branches = [], isLoading, isError, refetch } = useQuery<any[]>({
+    queryKey: ["enterprise_branches"],
     queryFn: async () => {
-      const res = await fetch("/api/branches", { credentials: "include" });
-      if (!res.ok) return [];
-      const data = await parseJsonResponseSafely<any[]>(res);
-      return Array.isArray(data) ? data : [];
+      const res = await fetch("/api/enterprise/branches", { credentials: "include" });
+      const data = await parseJsonResponseSafely<any>(res);
+      if (Array.isArray(data)) return data;
+      if (Array.isArray(data?.data)) return data.data;
+      return [];
     },
   });
 
@@ -201,11 +233,16 @@ export function MobileBranchesPage() {
     <div className="space-y-3.5 pb-6">
       <div className="pt-1">
         <h1 className="text-xl font-black tracking-tight text-foreground">Company Branches</h1>
-        <p className="text-xs text-muted-foreground">{branches.length} registered office / site branch(es)</p>
+        <p className="text-xs text-muted-foreground">{branches.length} registered office / {siteLabel.toLowerCase()} branch(es)</p>
       </div>
 
       {isLoading ? (
         <div className="p-8 text-center text-xs text-muted-foreground">Loading branches...</div>
+      ) : isError ? (
+        <Card className="rounded-xl p-6 text-center text-xs text-destructive space-y-2 border-destructive/30">
+          <p>Unable to load company branches.</p>
+          <Button size="sm" variant="outline" onClick={() => void refetch()}>Retry</Button>
+        </Card>
       ) : branches.length === 0 ? (
         <Card className="rounded-xl p-8 text-center text-xs text-muted-foreground">
           <Building2 className="w-7 h-7 mx-auto mb-1.5 opacity-50" />
@@ -228,7 +265,7 @@ export function MobileBranchesPage() {
                   </Badge>
                 </div>
                 {b.gstin && (
-                  <p className="text-[10px] font-mono text-muted-foreground">GSTIN: {b.gstin}</p>
+                  <p className="text-[10px] font-mono text-muted-foreground">{taxIdLabel}: {b.gstin}</p>
                 )}
               </CardContent>
             </Card>

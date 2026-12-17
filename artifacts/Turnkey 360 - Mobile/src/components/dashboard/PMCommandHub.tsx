@@ -52,6 +52,9 @@ import { format } from "date-fns";
 import { formatMoney } from "@/lib/currency";
 import { RealtimePerformancePanel } from "@/components/performance/RealtimePerformancePanel";
 import { PortfolioFinancialComparisonCard } from "@/components/projects/ProjectReviewPanels";
+import { DprRegisterPanel } from "@/components/field/DprRegisterPanel";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { useToast } from "@/hooks/use-toast";
 
 const INR = (v: number) => formatMoney(v);
@@ -59,6 +62,14 @@ const INR = (v: number) => formatMoney(v);
 export function PMCommandHub() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { terminology, isModuleEnabled } = useTenantConfig();
+  const siteLabel = terminology.siteLabel || "Site";
+  const projectLabel = terminology.projectLabel || "Project";
+  const dprLabel = terminology.dprLabel || "DPR";
+  const materialLabel = terminology.materialLabel || "Material Requests";
+  const dprEnabled = isModuleEnabled("dpr");
+  const procurementEnabled = isModuleEnabled("procurement");
+  const financeEnabled = isModuleEnabled("finance");
   const { data: user } = useGetCurrentUser();
   const { data: projects, isLoading: loadingProjects } = useListProjects();
   const { data: summary } = useGetDashboardSummary();
@@ -67,8 +78,8 @@ export function PMCommandHub() {
   const { data: approvals, isLoading: loadingApprovals, refetch: refetchApprovals } = useQuery({
     queryKey: ["approvals_summary"],
     queryFn: async () => {
-      const res = await fetch("/api/approvals/summary");
-      return res.json();
+      const res = await fetch("/api/approvals/summary", { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -76,8 +87,8 @@ export function PMCommandHub() {
   const { data: teamAttendance, isLoading: loadingTeam, refetch: refetchTeam } = useQuery({
     queryKey: ["attendance_team"],
     queryFn: async () => {
-      const res = await fetch("/api/attendance/team");
-      return res.json();
+      const res = await fetch("/api/attendance/team", { credentials: "include" });
+      return parseJsonResponseSafely(res);
     },
   });
 
@@ -94,13 +105,13 @@ export function PMCommandHub() {
   const handleApproveDpr = async (id: number) => {
     setActionLoading(true);
     try {
-      const res = await fetch(`/api/dpr/${id}/approve`, { method: "POST" });
-      if (!res.ok) throw new Error("Approval failed");
+      const res = await fetch(`/api/dpr/${id}/approve`, { method: "POST", credentials: "include" });
+      await parseJsonResponseSafely(res);
       toast({ title: "DPR Approved", description: "Daily progress verified for billing & records." });
       refetchApprovals();
       queryClient.invalidateQueries();
     } catch (err: any) {
-      toast({ title: "Action Failed", description: err.message, variant: "destructive" });
+      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to approve DPR."), variant: "destructive" });
     } finally {
       setActionLoading(false);
     }
@@ -113,16 +124,17 @@ export function PMCommandHub() {
       const res = await fetch(`/api/dpr/${revisionDprId}/request-revision`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ notes: revisionNotes || "Please update site execution and photos." }),
       });
-      if (!res.ok) throw new Error("Failed to request revision");
-      toast({ title: "Revision Requested", description: "DPR returned to site engineer for updates." });
+      await parseJsonResponseSafely(res);
+      toast({ title: "Revision Requested", description: "DPR returned to site engineer/supervisor for updates." });
       setRevisionDialogOpen(false);
       setRevisionNotes("");
       refetchApprovals();
       queryClient.invalidateQueries();
     } catch (err: any) {
-      toast({ title: "Action Failed", description: err.message, variant: "destructive" });
+      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to request revision."), variant: "destructive" });
     } finally {
       setActionLoading(false);
     }
@@ -131,28 +143,35 @@ export function PMCommandHub() {
   const handleApproveMr = async (id: number) => {
     setActionLoading(true);
     try {
-      const res = await fetch(`/api/material-requests/${id}/approve`, { method: "POST" });
-      if (!res.ok) throw new Error("Approval failed");
-      toast({ title: "Material Request Approved", description: "Forwarded to procurement for purchase order." });
+      const res = await fetch(`/api/material-requests/${id}/approve`, { method: "POST", credentials: "include" });
+      await parseJsonResponseSafely(res);
+      toast({ title: "Material Request Approved", description: "Forwarded to procurement for purchase order / transfer." });
       refetchApprovals();
       queryClient.invalidateQueries();
     } catch (err: any) {
-      toast({ title: "Action Failed", description: err.message, variant: "destructive" });
+      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to approve indent."), variant: "destructive" });
     } finally {
       setActionLoading(false);
     }
   };
 
   const handleRejectMr = async (id: number) => {
+    const reason = window.prompt("Enter reason for rejecting this material indent:", "Specifications or stock levels need review.");
+    if (reason === null) return;
     setActionLoading(true);
     try {
-      const res = await fetch(`/api/material-requests/${id}/reject`, { method: "POST" });
-      if (!res.ok) throw new Error("Rejection failed");
+      const res = await fetch(`/api/material-requests/${id}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ reason: reason.trim() || "Rejected by Project Manager" }),
+      });
+      await parseJsonResponseSafely(res);
       toast({ title: "Material Request Rejected" });
       refetchApprovals();
       queryClient.invalidateQueries();
     } catch (err: any) {
-      toast({ title: "Action Failed", description: err.message, variant: "destructive" });
+      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to reject indent."), variant: "destructive" });
     } finally {
       setActionLoading(false);
     }
@@ -161,13 +180,64 @@ export function PMCommandHub() {
   const handleApproveExpense = async (id: number) => {
     setActionLoading(true);
     try {
-      const res = await fetch(`/api/expenses/${id}/approve`, { method: "POST" });
-      if (!res.ok) throw new Error("Approval failed");
+      const res = await fetch(`/api/expenses/${id}/approve`, { method: "POST", credentials: "include" });
+      await parseJsonResponseSafely(res);
       toast({ title: "Expense Approved", description: "Passed to finance for float reimbursement." });
       refetchApprovals();
       queryClient.invalidateQueries();
     } catch (err: any) {
-      toast({ title: "Action Failed", description: err.message, variant: "destructive" });
+      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to approve expense."), variant: "destructive" });
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleRejectExpense = async (id: number) => {
+    const rejectionReason = window.prompt("Enter reason for rejecting this site expense claim:", "Missing bill proof or unclear purpose.");
+    if (rejectionReason === null) return;
+    setActionLoading(true);
+    try {
+      const res = await fetch(`/api/expenses/${id}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ rejectionReason: rejectionReason.trim() || "Rejected by Project Manager" }),
+      });
+      await parseJsonResponseSafely(res);
+      toast({ title: "Expense Claim Rejected", description: "Requester has been notified with your remarks." });
+      refetchApprovals();
+      queryClient.invalidateQueries();
+    } catch (err: any) {
+      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to reject expense."), variant: "destructive" });
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleRaBillAction = async (id: number, action: "approve" | "revision") => {
+    let remarks = "Approved by Project Manager";
+    if (action === "revision") {
+      const entered = window.prompt("Enter measurement revision remarks:", "Please verify quantities with site measurement book.");
+      if (entered === null) return;
+      remarks = entered.trim() || "Revision requested on RA Bill.";
+    }
+    setActionLoading(true);
+    try {
+      const res = await fetch(`/api/ra-bills/${id}/${action === "approve" ? "approve" : "request-revision"}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ remarks }),
+      });
+      await parseJsonResponseSafely(res);
+      toast({
+        title: action === "approve" ? "RA Bill Approved" : "Revision Requested",
+        description: action === "approve" ? "Certified for finance invoicing." : "Returned for measurement verification.",
+      });
+      refetchApprovals();
+      queryClient.invalidateQueries();
+    } catch (err: any) {
+      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to update RA Bill."), variant: "destructive" });
     } finally {
       setActionLoading(false);
     }
@@ -201,7 +271,7 @@ export function PMCommandHub() {
           <div className="flex items-center gap-2 self-start sm:self-auto">
             <Link href="/projects">
               <Button size="sm" className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold rounded-xl gap-1.5 cursor-pointer shadow-sm">
-                <Briefcase className="w-4 h-4" /> All Projects
+                <Briefcase className="w-4 h-4" /> All {projectLabel}s
               </Button>
             </Link>
           </div>
@@ -210,7 +280,7 @@ export function PMCommandHub() {
         {/* Portfolio Stats Bar */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-4 border-t border-slate-700/60 text-xs">
           <div>
-            <span className="text-slate-400 block text-[11px]">Active Sites</span>
+            <span className="text-slate-400 block text-[11px]">Active {siteLabel}s</span>
             <span className="text-xl sm:text-2xl font-extrabold text-white font-mono">
               {activeProjects.length}
             </span>
@@ -269,35 +339,49 @@ export function PMCommandHub() {
         </CardHeader>
 
         <CardContent className="p-4 sm:p-5">
-          <Tabs defaultValue="dprs" className="space-y-4">
+          <Tabs defaultValue={dprEnabled ? "dprs" : procurementEnabled ? "materials" : "expenses"} className="space-y-4">
             <TabsList className="bg-muted/70 p-1 rounded-xl border border-border/80 flex-wrap h-auto gap-1">
-              <TabsTrigger value="dprs" className="gap-1.5 text-xs font-bold">
-                <HardHat className="w-3.5 h-3.5" /> Site DPRs
-                <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
-                  {approvals?.dprs?.length || 0}
-                </Badge>
-              </TabsTrigger>
+              {dprEnabled && (
+                <TabsTrigger value="dprs" className="gap-1.5 text-xs font-bold">
+                  <HardHat className="w-3.5 h-3.5" /> {siteLabel} {dprLabel}
+                  <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
+                    {approvals?.dprs?.length || 0}
+                  </Badge>
+                </TabsTrigger>
+              )}
 
-              <TabsTrigger value="materials" className="gap-1.5 text-xs font-bold">
-                <ShoppingCart className="w-3.5 h-3.5" /> Material Requests
-                <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
-                  {approvals?.materialRequests?.length || 0}
-                </Badge>
-              </TabsTrigger>
+              {procurementEnabled && (
+                <TabsTrigger value="materials" className="gap-1.5 text-xs font-bold">
+                  <ShoppingCart className="w-3.5 h-3.5" /> {materialLabel}
+                  <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
+                    {approvals?.materialRequests?.length || 0}
+                  </Badge>
+                </TabsTrigger>
+              )}
 
-              <TabsTrigger value="expenses" className="gap-1.5 text-xs font-bold">
-                <Banknote className="w-3.5 h-3.5" /> Site Float Claims
-                <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
-                  {approvals?.expenses?.length || 0}
-                </Badge>
-              </TabsTrigger>
+              {financeEnabled && (
+                <>
+                  <TabsTrigger value="expenses" className="gap-1.5 text-xs font-bold">
+                    <Banknote className="w-3.5 h-3.5" /> {siteLabel} Float Claims
+                    <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
+                      {approvals?.expenses?.length || 0}
+                    </Badge>
+                  </TabsTrigger>
 
-              <TabsTrigger value="rabills" className="gap-1.5 text-xs font-bold">
-                <Receipt className="w-3.5 h-3.5" /> Client RA Bills
-                <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
-                  {approvals?.raBills?.length || 0}
-                </Badge>
-              </TabsTrigger>
+                  <TabsTrigger value="rabills" className="gap-1.5 text-xs font-bold">
+                    <Receipt className="w-3.5 h-3.5" /> Client RA Bills
+                    <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
+                      {approvals?.raBills?.length || 0}
+                    </Badge>
+                  </TabsTrigger>
+                </>
+              )}
+
+              {dprEnabled && (
+                <TabsTrigger value="dpr_history" className="gap-1.5 text-xs font-bold">
+                  <FileCheck className="w-3.5 h-3.5" /> All {siteLabel} Logs
+                </TabsTrigger>
+              )}
             </TabsList>
 
             {/* TAB 1: Site DPR Approvals */}
@@ -474,11 +558,20 @@ export function PMCommandHub() {
                     <div className="flex items-center gap-2 shrink-0">
                       <Button
                         size="sm"
+                        variant="outline"
+                        disabled={actionLoading}
+                        onClick={() => handleRejectExpense(exp.id)}
+                        className="h-8 text-xs text-rose-600 hover:bg-rose-50 border-rose-200"
+                      >
+                        <XCircle className="w-3.5 h-3.5 mr-1" /> Reject
+                      </Button>
+                      <Button
+                        size="sm"
                         disabled={actionLoading}
                         onClick={() => handleApproveExpense(exp.id)}
                         className="h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Approve Voucher
+                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve Voucher
                       </Button>
                     </div>
                   </div>
@@ -511,11 +604,30 @@ export function PMCommandHub() {
                       </p>
                     </div>
 
-                    <Link href={`/projects/${ra.projectId}?tab=rabills`}>
-                      <Button size="sm" variant="outline" className="h-8 text-xs gap-1">
-                        Review in Project Hub <ChevronRight className="w-3.5 h-3.5" />
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={actionLoading}
+                        onClick={() => handleRaBillAction(ra.id, "revision")}
+                        className="h-8 text-xs text-amber-700 border-amber-300 hover:bg-amber-50"
+                      >
+                        Revision
                       </Button>
-                    </Link>
+                      <Button
+                        size="sm"
+                        disabled={actionLoading}
+                        onClick={() => handleRaBillAction(ra.id, "approve")}
+                        className="h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve
+                      </Button>
+                      <Link href={`/projects/${ra.projectId}?tab=rabills`}>
+                        <Button size="sm" variant="outline" className="h-8 text-xs gap-1">
+                          Project Hub <ChevronRight className="w-3.5 h-3.5" />
+                        </Button>
+                      </Link>
+                    </div>
                   </div>
                 ))
               ) : (
@@ -524,6 +636,11 @@ export function PMCommandHub() {
                   <p className="text-sm font-semibold">No Pending RA Measurement Bills</p>
                 </div>
               )}
+            </TabsContent>
+
+            {/* TAB 5: Cross-Project Site DPR Register */}
+            <TabsContent value="dpr_history" className="pt-1">
+              <DprRegisterPanel />
             </TabsContent>
           </Tabs>
         </CardContent>

@@ -27,6 +27,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 
 interface Branch {
   id: number;
@@ -74,9 +75,13 @@ interface ConsolidatedData {
 
 export function MultiBranchHub() {
   const { toast } = useToast();
+  const { taxConfig, terminology } = useTenantConfig();
+  const taxIdLabel = taxConfig.taxIdLabel || "Tax ID";
+  const projectLabel = terminology.projectLabel || "Project";
   const [branches, setBranches] = useState<Branch[]>([]);
   const [financials, setFinancials] = useState<ConsolidatedData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
   const [form, setForm] = useState({
@@ -94,22 +99,26 @@ export function MultiBranchHub() {
   const fetchData = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const [bRes, fRes] = await Promise.all([
         fetch("/api/enterprise/branches", { credentials: "include" }),
         fetch("/api/enterprise/branches/consolidated-financials", { credentials: "include" }),
       ]);
 
-      if (bRes.ok) {
-        const bJson = await bRes.json();
-        if (bJson.success) setBranches(bJson.data);
+      if (!bRes.ok) {
+        const err = await bRes.json().catch(() => ({}));
+        throw new Error(err.error || `Failed to load branches (${bRes.status})`);
       }
+
+      const bJson = await bRes.json();
+      if (bJson.success) setBranches(Array.isArray(bJson.data) ? bJson.data : []);
 
       if (fRes.ok) {
         const fJson = await fRes.json();
         if (fJson.success) setFinancials(fJson.data);
       }
-    } catch (err) {
-      console.error("Failed to load multi-branch data", err);
+    } catch (err: any) {
+      setLoadError(err?.message || "Unable to load multi-branch consolidated data.");
     } finally {
       setLoading(false);
     }
@@ -169,11 +178,11 @@ export function MultiBranchHub() {
               Multi-Branch Regional Enterprise Hub
             </h2>
             <Badge variant="outline" className="bg-sky-50 text-sky-700 border-sky-200 gap-1">
-              <Globe className="w-3 h-3 text-sky-600" /> Pan-India Operations
+              <Globe className="w-3 h-3 text-sky-600" /> Multi-Region Operations
             </Badge>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Consolidated multi-regional accounting, branch-level project portfolios, and statutory GSTIN compliance.
+            Consolidated multi-regional accounting, branch-level {projectLabel.toLowerCase()} portfolios, and {taxIdLabel} compliance.
           </p>
         </div>
 
@@ -185,6 +194,23 @@ export function MultiBranchHub() {
           <Plus className="w-3.5 h-3.5" /> Add Regional Branch
         </Button>
       </div>
+
+      {loadError && (
+        <div className="bg-destructive/10 border border-destructive/30 rounded-lg p-3 flex items-center justify-between gap-2 text-xs text-destructive">
+          <span>{loadError}</span>
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void fetchData()}>
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {loading && branches.length === 0 && !loadError && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((n) => (
+            <div key={n} className="h-36 rounded-xl bg-muted/60 animate-pulse" />
+          ))}
+        </div>
+      )}
 
       {/* ─── Consolidated Financial Metrics ───────────────────────────────────── */}
       {financials && (
@@ -275,7 +301,7 @@ export function MultiBranchHub() {
             <CardContent className="p-3.5 pt-0 space-y-2 text-xs">
               <div className="bg-white p-2 rounded border text-[11px] space-y-1">
                 <div className="flex justify-between text-slate-600">
-                  <span>GSTIN:</span>
+                  <span>{taxIdLabel}:</span>
                   <span className="font-mono font-bold text-slate-900">{b.gstin}</span>
                 </div>
                 {b.phone && (
@@ -288,8 +314,8 @@ export function MultiBranchHub() {
 
               <div className="grid grid-cols-2 gap-2 pt-1 border-t text-center">
                 <div className="bg-slate-50 p-1.5 rounded">
-                  <span className="text-[10px] text-slate-500 block">Projects</span>
-                  <span className="text-xs font-bold text-slate-800">{b.projectCount ?? 0} Sites</span>
+                  <span className="text-[10px] text-slate-500 block">{projectLabel}s</span>
+                  <span className="text-xs font-bold text-slate-800">{b.projectCount ?? 0}</span>
                 </div>
                 <div className="bg-slate-50 p-1.5 rounded">
                   <span className="text-[10px] text-slate-500 block">Contract Val</span>
@@ -373,7 +399,7 @@ export function MultiBranchHub() {
           <DialogHeader>
             <DialogTitle>Register New Regional Branch</DialogTitle>
             <DialogDescription className="text-xs text-slate-500">
-              Provision a new regional hub with statutory GSTIN and corporate attribution.
+              Provision a new regional hub with {taxIdLabel} and corporate attribution.
             </DialogDescription>
           </DialogHeader>
 

@@ -27,6 +27,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 
 interface RiskData {
@@ -64,6 +65,10 @@ interface TakeoffResult {
 
 export function ProjectIntelligenceTab({ projectId }: { projectId: number }) {
   const { toast } = useToast();
+  const { terminology, taxConfig, domainKey } = useTenantConfig();
+  const boqLabel = terminology.boqLabel || "BOQ";
+  const projectLabel = terminology.projectLabel || "Project";
+  const taxLabel = taxConfig.taxLabel || "Tax";
   const [riskData, setRiskData] = useState<RiskData | null>(null);
   const [takeoffs, setTakeoffs] = useState<TakeoffResult[]>([]);
   const [currentTakeoff, setCurrentTakeoff] = useState<TakeoffResult | null>(null);
@@ -74,11 +79,11 @@ export function ProjectIntelligenceTab({ projectId }: { projectId: number }) {
 
   // Takeoff generator form
   const [takeoffForm, setTakeoffForm] = useState({
-    title: "Executive Office Turnkey Fitout",
-    spaceType: "commercial_office",
-    carpetAreaSqft: "5000",
+    title: `${projectLabel} ${boqLabel} Estimate`,
+    spaceType: domainKey === "software_it" ? "enterprise_software_delivery" : domainKey === "infrastructure" ? "highway_epc_package" : "commercial_office",
+    carpetAreaSqft: domainKey === "software_it" ? "6" : "5000",
     promptText:
-      "Grade-A corporate office with Italian marble reception, Armstrong 600x600 acoustic ceiling, Saint-Gobain 12mm glass partitions, Daikin VRV HVAC, Havells wiring, and 60 modular workstations.",
+      `Describe key scope, materials, deliverables, or specifications for automated ${boqLabel} generation...`,
   });
 
   const fetchRisk = async () => {
@@ -401,7 +406,7 @@ export function ProjectIntelligenceTab({ projectId }: { projectId: number }) {
 
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <Label className="text-xs">Space Type</Label>
+                    <Label className="text-xs">Package / Scope Type</Label>
                     <Select
                       value={takeoffForm.spaceType}
                       onValueChange={(v) => setTakeoffForm({ ...takeoffForm, spaceType: v })}
@@ -410,16 +415,21 @@ export function ProjectIntelligenceTab({ projectId }: { projectId: number }) {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="commercial_office">Commercial Office</SelectItem>
-                        <SelectItem value="retail_showroom">Retail Showroom</SelectItem>
-                        <SelectItem value="hospitality">Hospitality / Hotel</SelectItem>
-                        <SelectItem value="healthcare_clinic">Healthcare Clinic</SelectItem>
+                        <SelectItem value="commercial_office">Commercial / Office</SelectItem>
+                        <SelectItem value="retail_showroom">Retail / Flagship</SelectItem>
+                        <SelectItem value="hospitality">Hospitality / Institutional</SelectItem>
+                        <SelectItem value="healthcare_clinic">Healthcare / Lab</SelectItem>
+                        <SelectItem value="architectural_commission">Architecture Studio</SelectItem>
+                        <SelectItem value="highway_epc_package">Infrastructure Package</SelectItem>
+                        <SelectItem value="enterprise_software_delivery">Software / IT Delivery</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
 
                   <div>
-                    <Label className="text-xs">Carpet Area (Sqft)</Label>
+                    <Label className="text-xs">
+                      {domainKey === "software_it" ? "Effort / Sprints Scale" : domainKey === "infrastructure" ? "Length / Area Scale" : "Area / Scale Units"}
+                    </Label>
                     <Input
                       type="number"
                       value={takeoffForm.carpetAreaSqft}
@@ -430,13 +440,13 @@ export function ProjectIntelligenceTab({ projectId }: { projectId: number }) {
                 </div>
 
                 <div>
-                  <Label className="text-xs">Architectural & Interior Specs</Label>
+                  <Label className="text-xs">Technical &amp; Scope Specifications</Label>
                   <Textarea
                     rows={4}
                     value={takeoffForm.promptText}
                     onChange={(e) => setTakeoffForm({ ...takeoffForm, promptText: e.target.value })}
                     className="text-xs mt-1 leading-relaxed"
-                    placeholder="Describe finishes: flooring, ceiling, partitions, HVAC, lighting, and joinery..."
+                    placeholder={`Describe specifications, materials, or deliverables for ${boqLabel} estimation...`}
                   />
                 </div>
 
@@ -525,7 +535,7 @@ export function ProjectIntelligenceTab({ projectId }: { projectId: number }) {
                         <tfoot>
                           <tr className="bg-purple-50/70 border-t border-purple-200 font-bold">
                             <td colSpan={6} className="py-2.5 px-3 text-right text-purple-900">
-                              Estimated Project Total (Excl. GST):
+                              Estimated {projectLabel} Total (Excl. {taxLabel}):
                             </td>
                             <td className="py-2.5 px-3 text-right font-mono text-sm text-purple-900">
                               {formatCurrency(currentTakeoff.estimatedCost)}

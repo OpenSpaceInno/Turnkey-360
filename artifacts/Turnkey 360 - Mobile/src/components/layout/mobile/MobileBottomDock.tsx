@@ -40,10 +40,12 @@ export function MobileBottomDock({
   const perms = getEffectivePermissions(user);
   const enabledMods = (user as any)?.enabledModules;
 
+  const canAccessProjects = isPlatformConsoleMode || (isModuleEnabled("projects") && isRouteAllowedForRole(role, "/projects", perms, enabledMods));
+
   const rawFourthTab = isPlatformConsoleMode
     ? { href: "/super-admin?tab=modules", label: "Tenants", Icon: Building2, mod: "projects" }
-    : role === "admin" || role === "project_manager"
-      ? { href: "/tasks", label: "Approvals", Icon: FileCheck, mod: "tasks" }
+    : role === "admin" || role === "super_admin" || role === "project_manager"
+      ? { href: "/approvals", label: "Approvals", Icon: FileCheck, mod: "tasks" }
       : role === "viewer"
         ? { href: "/communications", label: "Updates", Icon: MessageSquare, mod: "communications" }
         : role === "storekeeper"
@@ -76,11 +78,11 @@ export function MobileBottomDock({
     ? rawFourthTab
     : { href: "/documents", label: "Files", Icon: FileCheck, mod: "documents" };
 
-  const isHome = location === "/" || location === "/m";
+  const isHome = location === "/" || location === "/dashboard" || location === "/index.html" || location === "/m";
   const isProjects = location.startsWith("/projects");
   const isFourthActive =
     location.startsWith(fourthTab.href) ||
-    (fourthTab.href === "/tasks" && location.startsWith("/approvals"));
+    (fourthTab.href === "/approvals" && location.startsWith("/tasks"));
 
   const FourthIcon = fourthTab.Icon;
 
@@ -101,18 +103,33 @@ export function MobileBottomDock({
       </Link>
 
       {/* 2. Projects */}
-      <Link
-        href="/projects"
-        className={cn(
-          "flex flex-col items-center justify-center gap-1 w-14 py-1 rounded-xl transition-colors active:scale-95",
-          isProjects
-            ? "text-primary font-bold"
-            : "text-muted-foreground hover:text-foreground"
-        )}
-      >
-        <Briefcase className={cn("w-5 h-5", isProjects && "stroke-[2.5]")} />
-        <span className="text-[10px] tracking-tight truncate max-w-[54px]">{projectLabelPlural}</span>
-      </Link>
+      {canAccessProjects ? (
+        <Link
+          href="/projects"
+          className={cn(
+            "flex flex-col items-center justify-center gap-1 w-14 py-1 rounded-xl transition-colors active:scale-95",
+            isProjects
+              ? "text-primary font-bold"
+              : "text-muted-foreground hover:text-foreground"
+          )}
+        >
+          <Briefcase className={cn("w-5 h-5", isProjects && "stroke-[2.5]")} />
+          <span className="text-[10px] tracking-tight truncate max-w-[54px]">{projectLabelPlural}</span>
+        </Link>
+      ) : (
+        <Link
+          href="/notifications"
+          className={cn(
+            "flex flex-col items-center justify-center gap-1 w-14 py-1 rounded-xl transition-colors active:scale-95",
+            location.startsWith("/notifications")
+              ? "text-primary font-bold"
+              : "text-muted-foreground hover:text-foreground"
+          )}
+        >
+          <MessageSquare className="w-5 h-5" />
+          <span className="text-[10px] tracking-tight">Alerts</span>
+        </Link>
+      )}
 
       {/* 3. Center Action / Portal Shortcut Button (FAB) */}
       <div className="relative -top-3 flex items-center justify-center">

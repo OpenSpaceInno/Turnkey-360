@@ -439,9 +439,18 @@ export default function ProcurementOrdersPage() {
                         variant="default"
                         className="w-full h-7 text-xs gap-1 bg-purple-600 hover:bg-purple-700 text-white"
                         onClick={async () => {
-                          const res = await fetch(`/api/rfqs/${rfq.id}`);
-                          const detail = await res.json();
-                          setSelectedRfqForComparison(detail);
+                          try {
+                            const res = await fetch(`/api/rfqs/${rfq.id}`, { credentials: "include" });
+                            if (!res.ok) throw new Error(`Unable to load quotes (${res.status})`);
+                            const detail = await res.json();
+                            setSelectedRfqForComparison(detail);
+                          } catch (err: any) {
+                            toast({
+                              title: "Failed to Load Quotes",
+                              description: err?.message || "Please try again.",
+                              variant: "destructive",
+                            });
+                          }
                         }}
                       >
                         <FileCheck className="w-3 h-3" /> Compare & Award
@@ -755,9 +764,18 @@ export default function ProcurementOrdersPage() {
                           variant="outline"
                           className="h-7 text-xs gap-1.5"
                           onClick={async () => {
-                            const res = await fetch(`/api/rfqs/${rfq.id}`);
-                            const detail = await res.json();
-                            setSelectedRfqForComparison(detail);
+                            try {
+                              const res = await fetch(`/api/rfqs/${rfq.id}`, { credentials: "include" });
+                              if (!res.ok) throw new Error(`Unable to load quotes (${res.status})`);
+                              const detail = await res.json();
+                              setSelectedRfqForComparison(detail);
+                            } catch (err: any) {
+                              toast({
+                                title: "Failed to Load Quotes",
+                                description: err?.message || "Please try again.",
+                                variant: "destructive",
+                              });
+                            }
                           }}
                         >
                           <FileCheck className="w-3.5 h-3.5" /> Review Quotes

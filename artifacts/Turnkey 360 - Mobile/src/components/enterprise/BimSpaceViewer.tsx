@@ -92,6 +92,8 @@ const DEFAULT_METRICS: MetricDef[] = [
 export function BimSpaceViewer({ projectId }: { projectId: number }) {
   const { toast } = useToast();
   const [bimData, setBimData] = useState<BimData | null>(null);
+  const [loadingBim, setLoadingBim] = useState(true);
+  const [bimError, setBimError] = useState<string | null>(null);
   const [selectedZone, setSelectedZone] = useState<Zone | null>(null);
   const [layers, setLayers] = useState({
     architectural: true,
@@ -101,24 +103,31 @@ export function BimSpaceViewer({ projectId }: { projectId: number }) {
     furniture: true,
   });
 
-  useEffect(() => {
-    const fetchBim = async () => {
-      try {
-        const res = await fetch(`/api/enterprise/projects/${projectId}/bim-model`, { credentials: "include" });
-        if (res.ok) {
-          const json = await res.json();
-          if (json.success) {
-            setBimData(json.data);
-            if (json.data.zones?.length > 0) {
-              setSelectedZone(json.data.zones[0]);
-            }
-          }
-        }
-      } catch (err) {
-        console.error("Failed to load BIM spatial model", err);
+  const fetchBim = async () => {
+    try {
+      setLoadingBim(true);
+      setBimError(null);
+      const res = await fetch(`/api/enterprise/projects/${projectId}/bim-model`, { credentials: "include" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Failed to load space model (${res.status})`);
       }
-    };
-    fetchBim();
+      const json = await res.json();
+      if (json.success) {
+        setBimData(json.data);
+        if (json.data.zones?.length > 0) {
+          setSelectedZone(json.data.zones[0]);
+        }
+      }
+    } catch (err: any) {
+      setBimError(err?.message || "Unable to load BIM spatial model.");
+    } finally {
+      setLoadingBim(false);
+    }
+  };
+
+  useEffect(() => {
+    void fetchBim();
   }, [projectId]);
 
   const toggleLayer = (layerKey: keyof typeof layers) => {
@@ -151,9 +160,13 @@ export function BimSpaceViewer({ projectId }: { projectId: number }) {
             </Badge>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            {bimData
-              ? `${bimData.buildingName} • ${bimData.floorLevel} (${bimData.totalFloorAreaSqft.toLocaleString(getTenantLocale())} ${areaUnit})`
-              : "Loading space model..."}
+            {bimError
+              ? "Space model failed to load"
+              : bimData
+                ? `${bimData.buildingName} • ${bimData.floorLevel} (${bimData.totalFloorAreaSqft.toLocaleString(getTenantLocale())} ${areaUnit})`
+                : loadingBim
+                  ? "Loading space model..."
+                  : "No spatial zones configured"}
           </p>
         </div>
 

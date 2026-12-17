@@ -39,7 +39,8 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/currency";
-import { authFetch } from "@/lib/authFetch";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { useToast } from "@/hooks/use-toast";
 
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
@@ -47,6 +48,9 @@ import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 export function SubcontractorPortalHub() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { terminology } = useTenantConfig();
+  const siteLabel = terminology.siteLabel || "Site";
+  const projectLabel = terminology.projectLabel || "Project";
   const { data: user } = useGetCurrentUser();
   const { data: projects, isLoading: loadingProjects } = useListProjects();
 
@@ -56,12 +60,12 @@ export function SubcontractorPortalHub() {
 
   // Measurement Claim Form State
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
-  const [claimWorkItem, setClaimWorkItem] = useState("External Plastering - Grid 1 to 4");
-  const [claimQty, setClaimQty] = useState<number>(350);
-  const [claimUnit, setClaimUnit] = useState<string>("sqft");
-  const [claimLocation, setClaimLocation] = useState<string>("Tower A - 3rd Floor External");
-  const [claimDimensions, setClaimDimensions] = useState<string>("Length: 35ft x Height: 10ft");
-  const [claimNotes, setClaimNotes] = useState<string>("Joint measurement with Site Engineer completed.");
+  const [claimWorkItem, setClaimWorkItem] = useState("");
+  const [claimQty, setClaimQty] = useState<number>(100);
+  const [claimUnit, setClaimUnit] = useState<string>("units");
+  const [claimLocation, setClaimLocation] = useState<string>("");
+  const [claimDimensions, setClaimDimensions] = useState<string>("");
+  const [claimNotes, setClaimNotes] = useState<string>("Joint verification completed.");
   const [claimPhotoUrl, setClaimPhotoUrl] = useState<string>("");
 
   // Active Project
@@ -87,60 +91,97 @@ export function SubcontractorPortalHub() {
     queryKey: ["subcontractor-portal", currentProjectId],
     queryFn: async () => {
       if (!currentProjectId) return null;
-      const res = await authFetch(`/api/field/subcontractor-portal?projectId=${currentProjectId}`);
-      if (!res.ok) throw new Error("Failed to load subcontractor scope");
-      return res.json();
+      const res = await fetch(`/api/field/subcontractor-portal?projectId=${currentProjectId}`, {
+        credentials: "include",
+      });
+      return parseJsonResponseSafely(res);
     },
+    enabled: Boolean(currentProjectId),
   });
 
-  // Measurement Claim Submission Mutation
+  // Fetch canonical Measurement Books (unified with Mobile & /approvals)
+  const {
+    data: measurementBooks = [],
+    refetch: refetchMbs,
+  } = useQuery<any[]>({
+    queryKey: ["measurement-books", currentProjectId],
+    queryFn: async () => {
+      if (!currentProjectId) return [];
+      const res = await fetch(`/api/measurement-books?projectId=${currentProjectId}`, {
+        credentials: "include",
+      });
+      if (!res.ok) return [];
+      const data = await parseJsonResponseSafely<any[]>(res);
+      return Array.isArray(data) ? data : [];
+    },
+    enabled: Boolean(currentProjectId),
+  });
+
+  // Submit real Measurement Book (unified with Mobile SubcontractorPwaView & /approvals)
   const claimMutation = useMutation({
     mutationFn: async () => {
-      const res = await authFetch("/api/field/subcontractor-measurement", {
+      const createRes = await fetch("/api/measurement-books", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           projectId: currentProjectId,
-          taskId: selectedTaskId,
-          workItem: claimWorkItem,
-          quantity: claimQty,
-          unit: claimUnit,
-          location: claimLocation,
-          photoUrl: claimPhotoUrl || null,
-          notes: `${claimDimensions ? `Dimensions: ${claimDimensions}. ` : ""}${claimNotes}`,
+          date: new Date().toISOString().slice(0, 10),
+          items: [
+            {
+              taskId: selectedTaskId || undefined,
+              description: `${claimWorkItem}${claimDimensions ? ` (${claimDimensions})` : ""}${claimNotes ? ` — ${claimNotes}` : ""}`,
+              locationTag: claimLocation,
+              nos: 1,
+              length: claimQty,
+              breadth: 1,
+              depth: 1,
+              unit: claimUnit,
+            },
+          ],
         }),
       });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Failed to submit measurement claim");
+      const createdMb = await parseJsonResponseSafely<any>(createRes);
+      if (createdMb?.id) {
+        const submitRes = await fetch(`/api/measurement-books/${createdMb.id}/submit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({}),
+        });
+        await parseJsonResponseSafely(submitRes);
       }
-      return res.json();
+      return createdMb;
     },
     onSuccess: (data) => {
       toast({
-        title: "⚡ Joint Measurement Submitted!",
-        description: `Claim #${data.claimNumber} logged for Site Engineer & PM verification.`,
+        title: "Measurement Book Submitted",
+        description: `${data?.mbNumber || "MB"} queued for PM & Engineering verification.`,
       });
       setActiveTab("history");
-      refetchPortal();
+      void refetchMbs();
+      void refetchPortal();
+      queryClient.invalidateQueries({ queryKey: ["approvals_summary"] });
     },
     onError: (err: any) => {
       toast({
         variant: "destructive",
         title: "Submission Failed",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err, "Unable to submit measurement book."),
       });
     },
   });
 
   const workPackages = portalData?.workPackages || [];
-  const claims = portalData?.claims || [];
+  const legacyClaims = portalData?.claims || [];
   const bills = portalData?.bills || [];
-  const stats = portalData?.stats || {
-    totalPackages: 0,
-    pendingClaimsCount: 0,
-    verifiedClaimsCount: 0,
-    totalBillsCount: 0,
+  const mbPending = measurementBooks.filter((m: any) => m.status === "submitted" || m.status === "draft").length;
+  const mbVerified = measurementBooks.filter((m: any) => m.status === "verified" || m.status === "certified").length;
+  const stats = {
+    totalPackages: portalData?.stats?.totalPackages ?? workPackages.length,
+    pendingClaimsCount: mbPending + (portalData?.stats?.pendingClaimsCount ?? 0),
+    verifiedClaimsCount: mbVerified + (portalData?.stats?.verifiedClaimsCount ?? 0),
+    totalBillsCount: portalData?.stats?.totalBillsCount ?? bills.length,
   };
 
   return (
@@ -193,10 +234,10 @@ export function SubcontractorPortalHub() {
         {/* Project Selector Chip Carousel */}
         <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
           <span className="text-xs text-slate-400 font-medium whitespace-nowrap flex items-center gap-1">
-            <MapPin className="h-3.5 w-3.5 text-purple-400" /> Assigned Site:
+            <MapPin className="h-3.5 w-3.5 text-purple-400" /> Assigned {siteLabel}:
           </span>
           {loadingProjects ? (
-            <span className="text-xs text-slate-400">Loading sites...</span>
+            <span className="text-xs text-slate-400">Loading {projectLabel.toLowerCase()}s...</span>
           ) : (
             projects?.map((p) => {
               const isSelected = p.id === (activeProject?.id || selectedProjectId);
@@ -271,7 +312,7 @@ export function SubcontractorPortalHub() {
               : "text-slate-600 hover:text-slate-900"
           }`}
         >
-          Claims Log ({claims.length})
+          Claims Log ({measurementBooks.length + legacyClaims.length})
         </button>
         <button
           onClick={() => setActiveTab("bills")}
@@ -485,18 +526,21 @@ export function SubcontractorPortalHub() {
                     reader.onload = async () => {
                       const base64Data = String(reader.result || "");
                       try {
-                        const res = await authFetch("/api/upload", {
+                        const res = await fetch("/api/upload", {
                           method: "POST",
                           headers: { "Content-Type": "application/json" },
+                          credentials: "include",
                           body: JSON.stringify({ filename: file.name, base64Data, contentType: file.type }),
                         });
-                        if (res.ok) {
-                          const data = await res.json();
-                          setClaimPhotoUrl(data.url || data.fileUrl || "");
-                          toast({ title: "Measurement Sheet Attached", description: file.name });
-                        }
-                      } catch {
-                        // ignore upload error
+                        const data = await parseJsonResponseSafely<any>(res);
+                        setClaimPhotoUrl(data.url || data.fileUrl || "");
+                        toast({ title: "Measurement Sheet Attached", description: file.name });
+                      } catch (err: any) {
+                        toast({
+                          variant: "destructive",
+                          title: "Upload Failed",
+                          description: formatFriendlyErrorMessage(err, "Unable to upload measurement sheet."),
+                        });
                       }
                     };
                     reader.readAsDataURL(file);
@@ -548,22 +592,58 @@ export function SubcontractorPortalHub() {
                   <FileSpreadsheet className="h-4 w-4" />
                 </span>
                 <CardTitle className="text-sm font-bold text-slate-900">
-                  Measurement Claims History
+                  Measurement Books &amp; Claims History
                 </CardTitle>
               </div>
               <Badge variant="outline" className="text-xs">
-                {claims.length} Claims
+                {measurementBooks.length + legacyClaims.length} Records
               </Badge>
             </div>
           </CardHeader>
-          <CardContent className="px-4 pb-4">
-            {claims.length === 0 ? (
+          <CardContent className="px-4 pb-4 space-y-2.5">
+            {measurementBooks.length === 0 && legacyClaims.length === 0 ? (
               <p className="text-xs text-slate-400 py-6 text-center">
-                No measurement claims submitted yet. Use "Claim Measurement" tab.
+                No measurement books submitted yet. Use "Claim Measurement" tab.
               </p>
             ) : (
               <div className="space-y-2.5">
-                {claims.map((c: any) => {
+                {measurementBooks.map((mb: any) => {
+                  const st = String(mb.status || "draft").toLowerCase();
+                  const firstItem = Array.isArray(mb.items) ? mb.items[0] : null;
+                  return (
+                    <div
+                      key={`mb-${mb.id}`}
+                      className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900 font-mono">{mb.mbNumber || `MB-${mb.id}`}</span>
+                        <Badge
+                          className={
+                            st === "certified"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : st === "verified"
+                              ? "bg-blue-100 text-blue-800"
+                              : "bg-amber-100 text-amber-800"
+                          }
+                        >
+                          {st}
+                        </Badge>
+                      </div>
+                      {firstItem && (
+                        <>
+                          <p className="font-semibold text-slate-800">{firstItem.description}</p>
+                          <div className="flex items-center justify-between text-[11px] text-slate-500">
+                            <span>
+                              Qty: <strong className="text-slate-900">{firstItem.calculatedQty || firstItem.length} {firstItem.unit}</strong>
+                            </span>
+                            <span>{firstItem.locationTag || mb.date}</span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+                {legacyClaims.map((c: any) => {
                   const isApproved = c.status === "approved";
                   const isVerified = c.status === "verified";
                   const isRejected = c.status === "rejected";

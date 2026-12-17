@@ -1,6 +1,7 @@
 import { useParams, Link, useLocation } from "wouter";
 import { useState, useRef } from "react";
 import { uploadFileToServer } from "@/lib/uploadFile";
+import { downloadAuthenticated } from "@/lib/authFetch";
 import { useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   useGetLead,
@@ -267,7 +268,7 @@ function EditLeadDialog({
             <Input value={form.location} onChange={f("location")} />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs uppercase tracking-wide text-muted-foreground">Budget Estimate (INR)</Label>
+            <Label className="text-xs uppercase tracking-wide text-muted-foreground">{`Budget Estimate (${getCurrencySymbol()})`}</Label>
             <Input type="number" value={form.budgetEstimate} onChange={f("budgetEstimate")} />
           </div>
           <div className="space-y-1.5">
@@ -1028,16 +1029,14 @@ function DrawingsTab({ leadId, drawings }: { leadId: number; drawings: DrawingRo
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         {d.fileUrl ? (
-                          <a
-                            href={d.fileUrl}
-                            download={d.fileName}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-semibold text-sm hover:text-primary hover:underline truncate max-w-md cursor-pointer"
+                          <button
+                            type="button"
+                            onClick={() => void downloadAuthenticated(d.fileUrl!, { filename: d.fileName || undefined, openInTab: true })}
+                            className="font-semibold text-sm text-left hover:text-primary hover:underline truncate max-w-md cursor-pointer"
                             title="Click to view or download drawing"
                           >
                             {d.fileName}
-                          </a>
+                          </button>
                         ) : (
                           <span className="font-semibold text-sm truncate max-w-md">{d.fileName}</span>
                         )}
@@ -1071,11 +1070,9 @@ function DrawingsTab({ leadId, drawings }: { leadId: number; drawings: DrawingRo
                         size="sm"
                         variant="outline"
                         className="gap-1.5 text-xs h-8 text-primary border-primary/20 hover:bg-primary/5"
-                        asChild
+                        onClick={() => void downloadAuthenticated(d.fileUrl!, { filename: d.fileName || undefined, openInTab: true })}
                       >
-                        <a href={d.fileUrl} download={d.fileName} target="_blank" rel="noreferrer">
-                          <Download className="w-3.5 h-3.5" /> Download
-                        </a>
+                        <Download className="w-3.5 h-3.5" /> Download
                       </Button>
                     )}
                     <Button

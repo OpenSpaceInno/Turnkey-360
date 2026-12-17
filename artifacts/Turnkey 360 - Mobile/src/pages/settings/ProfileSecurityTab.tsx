@@ -27,6 +27,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { ROLE_CONFIG } from "@/lib/role-navigation";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 
 export function ProfileSecurityTab() {
   const { data: user, isLoading } = useGetCurrentUser();
@@ -94,16 +95,14 @@ export function ProfileSecurityTab() {
       const res = await fetch("/api/auth/change-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           currentPassword,
           newPassword,
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to change password");
-      }
+      await parseJsonResponseSafely<any>(res);
 
       toast({
         title: "Password Updated",
@@ -114,7 +113,7 @@ export function ProfileSecurityTab() {
       setNewPassword("");
       setConfirmPassword("");
     } catch (err: any) {
-      setPasswordError(err.message || "Failed to update password. Please check your credentials.");
+      setPasswordError(formatFriendlyErrorMessage(err));
     } finally {
       setIsChangingPassword(false);
     }

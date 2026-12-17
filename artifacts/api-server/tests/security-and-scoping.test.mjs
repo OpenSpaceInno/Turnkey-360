@@ -640,8 +640,19 @@ test("Live API RBAC and role/project isolation regression checks", async (t) => 
     });
     assert.equal(badMeetingRes.status, 400);
 
-    // 24. File upload endpoint accepts >70KB payload and serves file cleanly back via /api/uploads
-    const payloadBuf = Buffer.alloc(75 * 1024, 0x41);
+    // 24. File upload endpoint validates magic bytes and accepts valid >70KB PNG payload via /api/uploads
+    const spoofedRes = await fetch(`${API_BASE}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-user-id": "1" },
+      body: JSON.stringify({
+        filename: "spoofed.png",
+        base64Data: `data:image/png;base64,${Buffer.from("<script>alert(1)</script>").toString("base64")}`,
+        contentType: "image/png",
+      }),
+    });
+    assert.equal(spoofedRes.status, 400);
+
+    const payloadBuf = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(75 * 1024 - 8, 0x41)]);
     const upRes = await fetch(`${API_BASE}/upload`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-user-id": "1" },

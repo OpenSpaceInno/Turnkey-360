@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/currency";
+import { ProcurementPipelinePanel } from "@/components/field/ProcurementPipelinePanel";
 import { RealtimePerformancePanel } from "@/components/performance/RealtimePerformancePanel";
 
 const INR = (v: number) => formatMoney(v);
@@ -193,64 +194,13 @@ export function ProcurementCommandHub() {
               </TabsTrigger>
             </TabsList>
 
-            {/* TAB 1: Site Material Requests (Indents) */}
+            {/* TAB 1: Site Material Requests (shared pipeline component) */}
             <TabsContent value="requests" className="space-y-3 pt-1">
-              {materialRequests.length === 0 ? (
-                <div className="p-8 text-center text-xs text-muted-foreground border border-dashed rounded-xl">
-                  No site material indents currently pending.
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {materialRequests.map((req: any) => (
-                    <div
-                      key={req.id}
-                      className="p-4 rounded-xl border bg-card hover:border-teal-500/40 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-sm text-foreground">
-                            {req.title || req.materialName || "Material Indent"}
-                          </span>
-                          <Badge
-                            variant="outline"
-                            className={`text-[10px] uppercase font-bold capitalize ${
-                              req.status === "approved" || req.status === "fulfilled"
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                : req.status === "rfq_sent"
-                                ? "bg-blue-50 text-blue-700 border-blue-200"
-                                : "bg-amber-50 text-amber-700 border-amber-200"
-                            }`}
-                          >
-                            {req.status}
-                          </Badge>
-                          <span className="text-xs text-muted-foreground font-mono">
-                            MR-{String(req.id).padStart(4, "0")}
-                          </span>
-                        </div>
-                        <p className="text-xs text-muted-foreground mt-0.5">
-                          Project: <span className="font-semibold text-foreground">{req.projectName || `Project #${req.projectId}`}</span> • Requested by: {req.createdByName || "Site Engineer"}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-4 shrink-0">
-                        <div className="text-right">
-                          <span className="text-[11px] text-muted-foreground block">Required Quantity</span>
-                          <span className="text-sm font-bold text-foreground font-mono text-teal-600">
-                            {req.quantity} {req.unit || "Nos"}
-                          </span>
-                        </div>
-
-                        <Link href="/procurement/orders">
-                          <Button size="sm" className="h-8 text-xs gap-1 bg-teal-600 hover:bg-teal-700 text-white">
-                            <span>Process PO</span>
-                            <ArrowUpRight className="w-3.5 h-3.5" />
-                          </Button>
-                        </Link>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <ProcurementPipelinePanel
+                mode="indents"
+                materialRequests={materialRequests}
+                showProcessPoLink
+              />
             </TabsContent>
 
             {/* TAB 2: Purchase Orders Tracking */}

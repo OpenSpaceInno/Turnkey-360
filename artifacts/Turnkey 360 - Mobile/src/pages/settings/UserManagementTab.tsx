@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import {
   Users,
   UserPlus,
@@ -136,18 +137,16 @@ export function UserManagementTab() {
   const { data: users = [], isLoading: isLoadingUsers } = useQuery<ManagedUser[]>({
     queryKey: ["/api/users"],
     queryFn: async () => {
-      const res = await fetch("/api/users");
-      if (!res.ok) throw new Error("Failed to load users");
-      return res.json();
+      const res = await fetch("/api/users", { credentials: "include" });
+      return parseJsonResponseSafely<ManagedUser[]>(res);
     },
   });
 
   const { data: roles = [] } = useQuery<ManagedRole[]>({
     queryKey: ["/api/roles"],
     queryFn: async () => {
-      const res = await fetch("/api/roles");
-      if (!res.ok) throw new Error("Failed to load roles");
-      return res.json();
+      const res = await fetch("/api/roles", { credentials: "include" });
+      return parseJsonResponseSafely<ManagedRole[]>(res);
     },
   });
 
@@ -178,6 +177,7 @@ export function UserManagementTab() {
       const res = await fetch("/api/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           name: newName,
           email: newEmail,
@@ -191,8 +191,7 @@ export function UserManagementTab() {
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to create user");
+      const data = await parseJsonResponseSafely<any>(res);
 
       toast({
         title: "User Created",
@@ -221,7 +220,7 @@ export function UserManagementTab() {
     } catch (err: any) {
       toast({
         title: "Creation Error",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
         variant: "destructive",
       });
     } finally {
@@ -250,6 +249,7 @@ export function UserManagementTab() {
       const res = await fetch(`/api/users/${editingUser.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           name: editName,
           email: editEmail,
@@ -262,8 +262,7 @@ export function UserManagementTab() {
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to update user");
+      await parseJsonResponseSafely<any>(res);
 
       toast({
         title: "User Updated",
@@ -281,7 +280,7 @@ export function UserManagementTab() {
     } catch (err: any) {
       toast({
         title: "Update Error",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
         variant: "destructive",
       });
     } finally {
@@ -307,13 +306,13 @@ export function UserManagementTab() {
       const res = await fetch(`/api/users/${resettingUser.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           newPassword: adminNewPassword,
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to reset password");
+      await parseJsonResponseSafely<any>(res);
 
       toast({
         title: "Password Reset Complete",
@@ -325,7 +324,7 @@ export function UserManagementTab() {
     } catch (err: any) {
       toast({
         title: "Reset Error",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
         variant: "destructive",
       });
     } finally {
@@ -339,10 +338,11 @@ export function UserManagementTab() {
       const res = await fetch(`/api/users/${user.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ status: nextStatus }),
       });
 
-      if (!res.ok) throw new Error("Failed to toggle status");
+      await parseJsonResponseSafely<any>(res);
 
       toast({
         title: "Status Changed",
@@ -358,7 +358,7 @@ export function UserManagementTab() {
     } catch (err: any) {
       toast({
         title: "Action Failed",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
         variant: "destructive",
       });
     }
@@ -371,10 +371,10 @@ export function UserManagementTab() {
     try {
       const res = await fetch(`/api/users/${deletingUser.id}`, {
         method: "DELETE",
+        credentials: "include",
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to delete user");
+      await parseJsonResponseSafely<any>(res);
 
       toast({
         title: "User Removed",
@@ -392,7 +392,7 @@ export function UserManagementTab() {
     } catch (err: any) {
       toast({
         title: "Delete Error",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
         variant: "destructive",
       });
     } finally {

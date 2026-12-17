@@ -19,7 +19,8 @@ import { formatMoney, getCurrencySymbol } from "@/lib/currency";
 import { RichNoteEditor, richHtmlToPlainText } from "@/components/mobile/RichNoteEditor";
 import { RichTextViewer } from "@/components/mobile/RichTextViewer";
 import { useToast } from "@/hooks/use-toast";
-import { resolveMediaUrl, downloadAuthenticated } from "@/lib/authFetch";
+import { resolveMediaUrl, downloadAuthenticated, parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { ResolvedImage } from "@/components/common/ResolvedImage";
 import { NoProjectAssignedCard } from "@/components/mobile/NoProjectAssignedCard";
 import {
@@ -48,6 +49,10 @@ export function ClientViewerPwaView({
   onOpenProjectSheet,
 }: ClientViewerPwaViewProps) {
   const { toast } = useToast();
+  const { terminology } = useTenantConfig();
+  const siteLabel = terminology.siteLabel || "Site";
+  const clientLabel = terminology.clientLabel || "Client";
+  const defectLabel = terminology.defectLabel || "Defect";
   const queryClient = useQueryClient();
   const projectId = activeProject?.id;
 
@@ -70,7 +75,7 @@ export function ClientViewerPwaView({
       const res = await fetch(`/api/client-portal/dashboard?projectId=${projectId}`, {
         credentials: "include",
       });
-      return res.ok ? res.json() : null;
+      return parseJsonResponseSafely<any>(res);
     },
     enabled: !!projectId,
   });
@@ -81,7 +86,7 @@ export function ClientViewerPwaView({
       const res = await fetch(`/api/client-portal/materials?projectId=${projectId}`, {
         credentials: "include",
       });
-      return res.ok ? res.json() : [];
+      return parseJsonResponseSafely<any[]>(res);
     },
     enabled: !!projectId,
   });
@@ -92,7 +97,7 @@ export function ClientViewerPwaView({
       const res = await fetch(`/api/client-portal/rfis?projectId=${projectId}`, {
         credentials: "include",
       });
-      return res.ok ? res.json() : [];
+      return parseJsonResponseSafely<any[]>(res);
     },
     enabled: !!projectId,
   });
@@ -103,7 +108,7 @@ export function ClientViewerPwaView({
       const res = await fetch(`/api/client-portal/dlp-defects?projectId=${projectId}`, {
         credentials: "include",
       });
-      return res.ok ? res.json() : [];
+      return parseJsonResponseSafely<any[]>(res);
     },
     enabled: !!projectId,
   });
@@ -119,8 +124,7 @@ export function ClientViewerPwaView({
         credentials: "include",
         body: JSON.stringify({ action }),
       });
-      if (!res.ok) throw new Error("Failed to update finish sign-off");
-      return res.json();
+      return parseJsonResponseSafely<any>(res);
     },
     onSuccess: () => {
       toast({ title: "Finish Updated", description: "Your sign-off has been recorded." });
@@ -128,7 +132,7 @@ export function ClientViewerPwaView({
       queryClient.invalidateQueries({ queryKey: ["client-portal-dashboard", projectId] });
     },
     onError: (err: any) => {
-      toast({ title: "Action Failed", description: err?.message || "Could not update finish.", variant: "destructive" });
+      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err), variant: "destructive" });
     },
   });
 
@@ -140,15 +144,14 @@ export function ClientViewerPwaView({
         credentials: "include",
         body: JSON.stringify({ action: "verify_close" }),
       });
-      if (!res.ok) throw new Error("Failed to verify DLP closure");
-      return res.json();
+      return parseJsonResponseSafely<any>(res);
     },
     onSuccess: () => {
-      toast({ title: "Defect Closed", description: "Verified and closed cleanly." });
+      toast({ title: `${defectLabel} Closed`, description: "Verified and closed cleanly." });
       queryClient.invalidateQueries({ queryKey: ["client-portal-dlp", projectId] });
     },
     onError: (err: any) => {
-      toast({ title: "Verification Failed", description: err?.message || "Could not close defect.", variant: "destructive" });
+      toast({ title: "Verification Failed", description: formatFriendlyErrorMessage(err), variant: "destructive" });
     },
   });
 
@@ -170,14 +173,14 @@ export function ClientViewerPwaView({
           priority: "medium",
         }),
       });
-      if (!res.ok) throw new Error("Failed to submit RFI");
-      toast({ title: "RFI Sent to PM", description: "Your query has been logged on site." });
+      await parseJsonResponseSafely<any>(res);
+      toast({ title: "RFI Sent to PM", description: `Your query has been logged on ${siteLabel.toLowerCase()}.` });
       setRfiSubject("");
       setRfiQuestionHtml("");
       setRfiModalOpen(false);
       queryClient.invalidateQueries({ queryKey: ["client-portal-rfis", projectId] });
     } catch (err: any) {
-      toast({ title: "RFI Failed", description: err?.message, variant: "destructive" });
+      toast({ title: "RFI Failed", description: formatFriendlyErrorMessage(err), variant: "destructive" });
     }
   };
 
@@ -197,13 +200,13 @@ export function ClientViewerPwaView({
           remarks: payForm.remarks.trim(),
         }),
       });
-      if (!res.ok) throw new Error("Failed to submit payment advice");
+      await parseJsonResponseSafely<any>(res);
       toast({ title: "Payment Advice Logged", description: "Accounts team notified for reconciliation." });
       setPayModalOpen(false);
       setPayForm({ invoiceId: "", raBillId: "", paidAmount: "", paymentReference: "", remarks: "" });
       queryClient.invalidateQueries({ queryKey: ["client-portal-dashboard", projectId] });
     } catch (err: any) {
-      toast({ title: "Submission Failed", description: err?.message, variant: "destructive" });
+      toast({ title: "Submission Failed", description: formatFriendlyErrorMessage(err), variant: "destructive" });
     }
   };
 
@@ -233,7 +236,7 @@ export function ClientViewerPwaView({
           <div className="flex items-start justify-between gap-2">
             <div>
               <Badge className="bg-sky-500/20 text-sky-200 border-sky-400/30 text-[10px] mb-1">
-                Client Transparency Portal
+                {clientLabel} Transparency Portal
               </Badge>
               <h2 className="text-base font-black leading-tight">
                 {dossier?.project?.name || activeProject?.name}

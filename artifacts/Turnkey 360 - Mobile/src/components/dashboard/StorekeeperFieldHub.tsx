@@ -39,16 +39,21 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/currency";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { useToast } from "@/hooks/use-toast";
 
 import { QuickMaterialRequestDialog } from "@/components/field/QuickMaterialRequestDialog";
 import { QuickExpenseDialog } from "@/components/field/QuickExpenseDialog";
 import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
+import { MyMaterialRequestsCard } from "@/components/field/MyMaterialRequestsCard";
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 
 export function StorekeeperFieldHub() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { terminology } = useTenantConfig();
+  const siteLabel = terminology.siteLabel || "Site";
   const { data: user } = useGetCurrentUser();
   const { data: projects, isLoading: loadingProjects } = useListProjects();
 
@@ -84,9 +89,9 @@ export function StorekeeperFieldHub() {
 
   // GRN Receipt Modal / Form State
   const [selectedPo, setSelectedPo] = useState<any | null>(null);
-  const [receiveMaterialName, setReceiveMaterialName] = useState("OPC 53 Cement");
-  const [receiveQty, setReceiveQty] = useState<number>(100);
-  const [receiveUnit, setReceiveUnit] = useState<string>("bags");
+  const [receiveMaterialName, setReceiveMaterialName] = useState("");
+  const [receiveQty, setReceiveQty] = useState<number>(50);
+  const [receiveUnit, setReceiveUnit] = useState<string>("units");
   const [challanNumber, setChallanNumber] = useState<string>(
     `DC-${Date.now().toString().slice(-6)}`
   );
@@ -95,9 +100,9 @@ export function StorekeeperFieldHub() {
 
   // Issue Form State
   const [selectedMaterialId, setSelectedMaterialId] = useState<number | null>(null);
-  const [issueQty, setIssueQty] = useState<number>(20);
-  const [issuedTo, setIssuedTo] = useState<string>("Civil Foreman - Gang A");
-  const [issueRemarks, setIssueRemarks] = useState<string>("For 1st floor slab casting");
+  const [issueQty, setIssueQty] = useState<number>(10);
+  const [issuedTo, setIssuedTo] = useState<string>("Execution Team A");
+  const [issueRemarks, setIssueRemarks] = useState<string>("Issued for scheduled execution");
 
   // Active Project
   const activeProject = useMemo(() => {
@@ -122,9 +127,10 @@ export function StorekeeperFieldHub() {
       if (!currentProjectId) {
         return { materials: [], pendingArrivals: [], recentMovements: [], summary: {} };
       }
-      const res = await fetch(`/api/field/store-overview?projectId=${currentProjectId}`);
-      if (!res.ok) throw new Error("Failed to load store inventory");
-      return res.json();
+      const res = await fetch(`/api/field/store-overview?projectId=${currentProjectId}`, {
+        credentials: "include",
+      });
+      return parseJsonResponseSafely<any>(res);
     },
     enabled: Boolean(currentProjectId),
   });
@@ -135,6 +141,7 @@ export function StorekeeperFieldHub() {
       const res = await fetch("/api/field/store-receive", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           projectId: currentProjectId,
           poId: selectedPo?.id,
@@ -146,16 +153,12 @@ export function StorekeeperFieldHub() {
           notes: receiveNotes,
         }),
       });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Failed to receive goods");
-      }
-      return res.json();
+      return parseJsonResponseSafely<any>(res);
     },
     onSuccess: (data) => {
       toast({
         title: "⚡ GRN Received & Stock Updated!",
-        description: `Logged challan #${data.grnNumber}: +${data.quantityReceived} into site store.`,
+        description: `Logged challan #${data.grnNumber}: +${data.quantityReceived} into ${siteLabel.toLowerCase()} store.`,
       });
       setSelectedPo(null);
       setActiveTab("overview");
@@ -165,7 +168,7 @@ export function StorekeeperFieldHub() {
       toast({
         variant: "destructive",
         title: "Receipt Failed",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
       });
     },
   });
@@ -176,6 +179,7 @@ export function StorekeeperFieldHub() {
       const res = await fetch("/api/field/store-issue", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           projectId: currentProjectId,
           materialId: selectedMaterialId ?? materials[0]?.id,
@@ -184,11 +188,7 @@ export function StorekeeperFieldHub() {
           remarks: issueRemarks,
         }),
       });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Failed to issue material");
-      }
-      return res.json();
+      return parseJsonResponseSafely<any>(res);
     },
     onSuccess: (data) => {
       toast({
@@ -203,7 +203,7 @@ export function StorekeeperFieldHub() {
       toast({
         variant: "destructive",
         title: "Issue Failed",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
       });
     },
   });
@@ -299,7 +299,7 @@ export function StorekeeperFieldHub() {
         {/* Project Selector Chip Carousel */}
         <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
           <span className="text-xs text-slate-400 font-medium whitespace-nowrap flex items-center gap-1">
-            <MapPin className="h-3.5 w-3.5 text-indigo-400" /> Store Site:
+            <MapPin className="h-3.5 w-3.5 text-indigo-400" /> Store {siteLabel}:
           </span>
           {loadingProjects ? (
             <span className="text-xs text-slate-400">Loading sites...</span>
@@ -677,15 +677,18 @@ export function StorekeeperFieldHub() {
                         const res = await fetch("/api/upload", {
                           method: "POST",
                           headers: { "Content-Type": "application/json" },
+                          credentials: "include",
                           body: JSON.stringify({ filename: file.name, base64Data, contentType: file.type }),
                         });
-                        if (res.ok) {
-                          const data = await res.json();
-                          setChallanPhotoUrl(data.url || data.fileUrl || "");
-                          toast({ title: "Challan Photo Attached", description: file.name });
-                        }
-                      } catch {
-                        // ignore upload error
+                        const data = await parseJsonResponseSafely<any>(res);
+                        setChallanPhotoUrl(data.url || data.fileUrl || "");
+                        toast({ title: "Challan Photo Attached", description: file.name });
+                      } catch (err: any) {
+                        toast({
+                          title: "Challan Upload Failed",
+                          description: formatFriendlyErrorMessage(err),
+                          variant: "destructive",
+                        });
                       }
                     };
                     reader.readAsDataURL(file);
@@ -952,12 +955,20 @@ export function StorekeeperFieldHub() {
         </div>
       )}
 
-      <MySiteExpenseRequestsCard
-        projectId={currentProjectId || undefined}
-        compact
-        maxItems={4}
-        title="Store & Unloading Expense Requests"
-      />
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <MySiteExpenseRequestsCard
+          projectId={currentProjectId || undefined}
+          compact
+          maxItems={4}
+          title="Store & Unloading Expense Requests"
+        />
+        <MyMaterialRequestsCard
+          projectId={currentProjectId || undefined}
+          compact
+          maxItems={4}
+          title="Store Reorder & Material Indents"
+        />
+      </div>
 
       {/* ───────────────────────────────────────────────────────────────────────── */}
       {/* MODALS: Drawings & Material Reorder                                       */}

@@ -216,8 +216,28 @@ router.post("/platform/auth/login", loginRateLimiter, handlePlatformLogin);
 const platformRouter: IRouter = Router();
 platformRouter.use(authenticatePlatformAdmin);
 
+async function ensureMissingSystemDomains() {
+  const existingRows = await db.select().from(domainConfigsTable);
+  const existingKeys = new Set(existingRows.map((d) => String(d.domainKey)));
+  for (const dom of DEFAULT_DOMAIN_DEFINITIONS) {
+    if (!existingKeys.has(dom.domainKey)) {
+      await db.insert(domainConfigsTable).values({
+        domainKey: dom.domainKey,
+        label: dom.label,
+        description: dom.description,
+        defaultModules: dom.defaultModules,
+        terminology: dom.terminology,
+        presets: dom.presets,
+        defaultRoles: dom.defaultRoles,
+        isSystem: true,
+      });
+    }
+  }
+  return db.select().from(domainConfigsTable).orderBy(domainConfigsTable.id);
+}
+
 platformRouter.get("/overview", async (_req: Request, res: Response): Promise<void> => {
-  const domains = await db.select().from(domainConfigsTable).orderBy(domainConfigsTable.id);
+  const domains = await ensureMissingSystemDomains();
   const tenants = await db.select().from(tenantsTable).orderBy(tenantsTable.id);
   const userCountsRaw = await db
     .select({ tenantId: usersTable.tenantId, cnt: sql<number>`COUNT(*)` })
@@ -261,7 +281,7 @@ platformRouter.get("/overview", async (_req: Request, res: Response): Promise<vo
 });
 
 platformRouter.get("/domains", async (_req: Request, res: Response): Promise<void> => {
-  const domains = await db.select().from(domainConfigsTable).orderBy(domainConfigsTable.id);
+  const domains = await ensureMissingSystemDomains();
   res.json(domains);
 });
 

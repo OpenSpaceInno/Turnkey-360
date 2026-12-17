@@ -30,6 +30,18 @@ export interface HikeUpAlert {
   message: string;
 }
 
+export interface BudgetCategoryBreakdown {
+  id: number;
+  costCode: string;
+  description: string;
+  budgeted: number;
+  committed: number;
+  actual: number;
+  projectedSpend: number;
+  variance: number;
+  overrunPercent: number;
+}
+
 export interface ProjectFinancialSnapshot {
   projectId: number;
   originalContractValue: number;
@@ -66,12 +78,13 @@ export interface ProjectFinancialSnapshot {
   netCashFlow: number;
   healthStatus: "healthy" | "watch" | "overrun";
   hikeUpAlerts: HikeUpAlert[];
+  categoryBreakdown: BudgetCategoryBreakdown[];
 }
 
 export interface ProjectOperationalReviewSnapshot {
   projectId: number;
-  tasks: { total: number; completed: number; inProgress: number; blocked: number };
-  dpr: { totalCount: number; latestDate: string | null; latestStatus: string | null; latestAuthor: string | null };
+  tasks: { total: number; completed: number; inProgress: number; inReview?: number; blocked: number };
+  dpr: { totalCount: number; approvedCount?: number; latestDate: string | null; latestStatus: string | null; latestAuthor: string | null };
   procurement: { pendingMrs: number; approvedMrs: number; activePos: number; deliveredPos: number };
   quality: { totalItp: number; passedItp: number; failedItp: number; openNcrs: number; openSnags: number };
   billing: { pendingRaBills: number; certifiedRaBills: number; pendingExpenses: number; activeWorkOrders: number };
@@ -354,6 +367,53 @@ export async function computeProjectFinancialSnapshots(
       });
     }
 
+    const poBudgetMap = new Map<number, number>();
+    for (const po of pPos) {
+      if (po.budgetItemId) poBudgetMap.set(Number(po.id), Number(po.budgetItemId));
+    }
+    const pVendorInvoices = vendorInvoices.filter(
+      (vi) =>
+        Number(vi.projectId) === pid &&
+        ["matched", "approved_for_payment", "scheduled", "paid"].includes(String(vi.status || "")),
+    );
+    const pApprovedExpenses = expenses.filter(
+      (e) =>
+        Number(e.projectId) === pid &&
+        ["approved", "settled", "reimbursed"].includes(String(e.status || "")),
+    );
+
+    const categoryBreakdown: BudgetCategoryBreakdown[] = pBudgetRows.map((b) => {
+      const bId = Number(b.id);
+      const budgeted = round2(Number(b.budgeted || 0));
+      const linkedUnbilledPo = pPos
+        .filter((po) => Number(po.budgetItemId) === bId)
+        .reduce((s, po) => s + Math.max(0, Number(po.totalAmount || 0) - (billedByPoId.get(Number(po.id)) || 0)), 0);
+      const linkedViActual = pVendorInvoices
+        .filter((vi) => vi.purchaseOrderId && poBudgetMap.get(Number(vi.purchaseOrderId)) === bId)
+        .reduce((s, vi) => s + Number(vi.amount || 0), 0);
+      const linkedExpActual = pApprovedExpenses
+        .filter((e) => Number(e.budgetItemId) === bId)
+        .reduce((s, e) => s + Number(e.amount || 0), 0);
+
+      const committed = round2(Math.max(Number(b.committed || 0), linkedUnbilledPo));
+      const actual = round2(Math.max(Number(b.actual || 0), linkedViActual + linkedExpActual));
+      const projectedSpend = round2(actual + committed);
+      const variance = round2(budgeted - projectedSpend);
+      const overrunPercent = budgeted > 0 ? Math.round(((projectedSpend - budgeted) / budgeted) * 1000) / 10 : 0;
+
+      return {
+        id: bId,
+        costCode: b.costCode,
+        description: b.description,
+        budgeted,
+        committed,
+        actual,
+        projectedSpend,
+        variance,
+        overrunPercent,
+      };
+    });
+
     const healthStatus: "healthy" | "watch" | "overrun" = hikeUpAlerts.some((a) => a.severity === "critical")
       ? "overrun"
       : hikeUpAlerts.length > 0
@@ -396,6 +456,7 @@ export async function computeProjectFinancialSnapshots(
       netCashFlow,
       healthStatus,
       hikeUpAlerts,
+      categoryBreakdown,
     });
   }
 
@@ -436,13 +497,30 @@ export async function computeProjectReviewSnapshots(
       .sort((a, b) => Number(b.id) - Number(a.id));
 
     let latestStatus: string | null = null;
-    if (pDprs[0]?.content) {
-      try {
-        const parsed = JSON.parse(String(pDprs[0].content));
-        latestStatus = parsed?.approvalStatus || parsed?.status || "submitted";
-      } catch {
-        latestStatus = "submitted";
+    let approvedDprCount = 0;
+    const extractDprStatusFromComm = (comm: { subject?: string | null; content?: string | null }): string => {
+      const content = String(comm.content || "");
+      const metaMatch = content.match(/\[DPR_META\]([\s\S]*?)\[\/DPR_META\]/i);
+      if (metaMatch?.[1]) {
+        try {
+          const parsedMeta = JSON.parse(metaMatch[1]);
+          const metaStatus = parsedMeta?.status || parsedMeta?.approvalStatus;
+          if (metaStatus) return String(metaStatus).toLowerCase().trim();
+        } catch { /* fall through */ }
       }
+      const subjectMatch = String(comm.subject || "").match(/\[STATUS:\s*([^\]]+)\]/i);
+      if (subjectMatch?.[1]) return subjectMatch[1].toLowerCase().trim();
+      if (content.trim().startsWith("{")) {
+        try {
+          const parsed = JSON.parse(content);
+          return String(parsed?.approvalStatus || parsed?.status || "submitted").toLowerCase().trim();
+        } catch { /* fall through */ }
+      }
+      return "submitted";
+    };
+    if (pDprs.length > 0) {
+      latestStatus = extractDprStatusFromComm(pDprs[0]);
+      approvedDprCount = pDprs.filter((d) => extractDprStatusFromComm(d) === "approved").length;
     }
 
     const pMrs = mrs.filter((m) => Number(m.projectId) === pid);
@@ -460,10 +538,12 @@ export async function computeProjectReviewSnapshots(
         total: pTasks.length,
         completed: pTasks.filter((t) => t.status === "completed").length,
         inProgress: pTasks.filter((t) => t.status === "in_progress").length,
+        inReview: pTasks.filter((t) => t.status === "review").length,
         blocked: pTasks.filter((t) => t.status === "blocked" || t.status === "on_hold").length,
       },
       dpr: {
         totalCount: pDprs.length,
+        approvedCount: approvedDprCount,
         latestDate: pDprs[0]?.communicationDate ? new Date(pDprs[0].communicationDate).toISOString() : null,
         latestStatus,
         latestAuthor: pDprs[0]?.createdById ? userNameMap.get(Number(pDprs[0].createdById)) || null : null,
@@ -484,7 +564,7 @@ export async function computeProjectReviewSnapshots(
       billing: {
         pendingRaBills: pRas.filter((r) => ["submitted", "verified", "pm_approved"].includes(String(r.status || ""))).length,
         certifiedRaBills: pRas.filter((r) => ["approved", "client_approved", "invoiced", "paid", "certified"].includes(String(r.status || ""))).length,
-        pendingExpenses: pExps.filter((e) => ["draft", "submitted"].includes(String(e.status || ""))).length,
+        pendingExpenses: pExps.filter((e) => ["draft", "submitted", "pending", "pending_approval"].includes(String(e.status || ""))).length,
         activeWorkOrders: pWos.filter((w) => ["issued", "accepted", "in_progress"].includes(String(w.status || ""))).length,
       },
     });

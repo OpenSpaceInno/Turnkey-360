@@ -82,6 +82,7 @@ export function GanttCpmScheduler({ projectId }: { projectId: number }) {
   const [tasks, setTasks] = useState<CpmTask[]>([]);
   const [evmData, setEvmData] = useState<EvmData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [filterCriticalOnly, setFilterCriticalOnly] = useState(false);
   const [tradeFilter, setTradeFilter] = useState("all");
   const [addTaskOpen, setAddTaskOpen] = useState(false);
@@ -104,25 +105,29 @@ export function GanttCpmScheduler({ projectId }: { projectId: number }) {
   const fetchData = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const [cpmRes, evmRes] = await Promise.all([
         fetch(`/api/enterprise/projects/${projectId}/cpm-schedule`, { credentials: "include" }),
         fetch(`/api/enterprise/projects/${projectId}/evm-scurve`, { credentials: "include" }),
       ]);
 
-      if (cpmRes.ok) {
-        const cpmJson = await cpmRes.json();
-        if (cpmJson.success) {
-          setTasks(cpmJson.data.tasks || []);
-          setProjectDuration(cpmJson.data.projectDurationDays || 27);
-          setCriticalWbs(cpmJson.data.criticalPathWbs || "");
-          if (cpmJson.data.complianceBadge) setComplianceBadge(cpmJson.data.complianceBadge);
-          if (Array.isArray(cpmJson.data.domainTrades) && cpmJson.data.domainTrades.length > 0) {
-            setDomainTrades(cpmJson.data.domainTrades);
-            setNewTask((prev) => ({
-              ...prev,
-              trade: prev.trade === "General" ? cpmJson.data.domainTrades[0] : prev.trade,
-            }));
-          }
+      if (!cpmRes.ok) {
+        const errJson = await cpmRes.json().catch(() => ({}));
+        throw new Error(errJson.error || `Failed to load CPM schedule (${cpmRes.status})`);
+      }
+
+      const cpmJson = await cpmRes.json();
+      if (cpmJson.success) {
+        setTasks(cpmJson.data.tasks || []);
+        setProjectDuration(cpmJson.data.projectDurationDays || 27);
+        setCriticalWbs(cpmJson.data.criticalPathWbs || "");
+        if (cpmJson.data.complianceBadge) setComplianceBadge(cpmJson.data.complianceBadge);
+        if (Array.isArray(cpmJson.data.domainTrades) && cpmJson.data.domainTrades.length > 0) {
+          setDomainTrades(cpmJson.data.domainTrades);
+          setNewTask((prev) => ({
+            ...prev,
+            trade: prev.trade === "General" ? cpmJson.data.domainTrades[0] : prev.trade,
+          }));
         }
       }
 
@@ -133,7 +138,7 @@ export function GanttCpmScheduler({ projectId }: { projectId: number }) {
         }
       }
     } catch (err: any) {
-      console.error("Failed to load CPM & EVM data", err);
+      setLoadError(err?.message || "Unable to load CPM schedule and S-Curve data.");
     } finally {
       setLoading(false);
     }
@@ -246,6 +251,19 @@ export function GanttCpmScheduler({ projectId }: { projectId: number }) {
       </div>
 
       {/* ─── Critical Path Banner ────────────────────────────────────────────── */}
+      {loadError && (
+        <div className="bg-destructive/10 border border-destructive/30 rounded-lg p-3 flex items-center justify-between gap-2 text-xs text-destructive">
+          <span>{loadError}</span>
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void fetchData()}>
+            Retry
+          </Button>
+        </div>
+      )}
+      {loading && tasks.length === 0 && !loadError && (
+        <div className="bg-white border rounded-xl p-6 text-center text-xs text-slate-500">
+          Calculating CPM schedule &amp; earned value forecast...
+        </div>
+      )}
       {criticalWbs && (
         <div className="bg-red-50 border border-red-200 rounded-lg p-3 flex items-center justify-between text-xs text-red-900">
           <div className="flex items-center gap-2">
@@ -442,7 +460,17 @@ export function GanttCpmScheduler({ projectId }: { projectId: number }) {
                                   style={{ width: `${progress}%` }}
                                 />
                               </div>
-                              <span className="text-[10px] font-bold text-slate-700">{progress}%</span>
+                              <span className="text-[10px] font-bold text-slate-700 w-7">{progress}%</span>
+                              {progress < 100 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleUpdateProgress(task.id, Math.min(100, progress + 25))}
+                                  className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-indigo-50 text-[10px] font-semibold text-indigo-700"
+                                  title="Advance progress by 25%"
+                                >
+                                  +25%
+                                </button>
+                              )}
                             </div>
                           </td>
                           <td className="py-2.5 px-3">

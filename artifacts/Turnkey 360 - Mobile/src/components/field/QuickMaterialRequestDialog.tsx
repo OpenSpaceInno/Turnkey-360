@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { parseJsonResponseSafely } from "@/lib/authFetch";
 import {
   Dialog,
   DialogContent,
@@ -40,7 +41,19 @@ export function QuickMaterialRequestDialog({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [projectId, setProjectId] = useState<number>(defaultProjectId || 0);
+  const [budgetItemId, setBudgetItemId] = useState<string>("");
   const [materialName, setMaterialName] = useState(() => consumables[0]?.name || "");
+
+  const { data: costHeads = [] } = useQuery<Array<{ id: number; costCode: string; description: string }>>({
+    queryKey: ["project_cost_heads", projectId],
+    queryFn: async () => {
+      const res = await fetch(`/api/projects/${projectId}/cost-heads`, { credentials: "include" });
+      if (!res.ok) return [];
+      const data = await parseJsonResponseSafely(res);
+      return Array.isArray(data) ? data : [];
+    },
+    enabled: open && projectId > 0,
+  });
   const [quantity, setQuantity] = useState(() => String(consumables[0]?.defaultQty || 1));
   const [unit, setUnit] = useState(() => consumables[0]?.unit || "Units");
   const [selectedPreset, setSelectedPreset] = useState<string>(() => consumables[0]?.name || "");
@@ -100,6 +113,7 @@ export function QuickMaterialRequestDialog({
         unit,
         priority: isUrgent ? "urgent" : "medium",
         requiredByDate: requiredDate || undefined,
+        budgetItemId: budgetItemId ? Number(budgetItemId) : undefined,
         description: notes.trim()
           ? `${notes.trim()} • Required by: ${requiredDate}`
           : `Required by site: ${requiredDate}`,
@@ -177,6 +191,24 @@ export function QuickMaterialRequestDialog({
               ))}
             </select>
           </div>
+
+          {costHeads.length > 0 && (
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">{terminology.boqLabel || "BOQ"} / Trade Cost Head (Optional)</Label>
+              <select
+                value={budgetItemId}
+                onChange={(e) => setBudgetItemId(e.target.value)}
+                className="w-full h-9 px-3 rounded-lg border text-xs font-medium bg-background"
+              >
+                <option value="">General / Auto-Allocate</option>
+                {costHeads.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.costCode} — {c.description}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* 1-Tap Visual Consumable Catalog */}
           <div className="space-y-1.5">

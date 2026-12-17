@@ -38,6 +38,7 @@ import {
   MessageSquare,
 } from "lucide-react";
 import type { ManagedRole } from "./UserManagementTab";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 
 export interface PermissionItem {
   key: string;
@@ -85,18 +86,16 @@ export function RoleManagementTab() {
   const { data: roles = [], isLoading: isLoadingRoles } = useQuery<ManagedRole[]>({
     queryKey: ["/api/roles"],
     queryFn: async () => {
-      const res = await fetch("/api/roles");
-      if (!res.ok) throw new Error("Failed to load roles");
-      return res.json();
+      const res = await fetch("/api/roles", { credentials: "include" });
+      return parseJsonResponseSafely<ManagedRole[]>(res);
     },
   });
 
   const { data: permissions = [] } = useQuery<PermissionItem[]>({
     queryKey: ["/api/permissions"],
     queryFn: async () => {
-      const res = await fetch("/api/permissions");
-      if (!res.ok) throw new Error("Failed to load permissions");
-      return res.json();
+      const res = await fetch("/api/permissions", { credentials: "include" });
+      return parseJsonResponseSafely<PermissionItem[]>(res);
     },
   });
 
@@ -142,13 +141,13 @@ export function RoleManagementTab() {
       const res = await fetch(`/api/roles/${configuringRole.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           permissions: activePerms,
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to update permissions");
+      await parseJsonResponseSafely<any>(res);
 
       toast({
         title: "Permissions Updated",
@@ -162,7 +161,7 @@ export function RoleManagementTab() {
     } catch (err: any) {
       toast({
         title: "Update Failed",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
         variant: "destructive",
       });
     } finally {
@@ -179,6 +178,7 @@ export function RoleManagementTab() {
       const res = await fetch("/api/roles", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           name: newRoleName,
           key: newRoleKey || newRoleName.toLowerCase().replace(/[^a-z0-9_]/g, "_"),
@@ -187,8 +187,7 @@ export function RoleManagementTab() {
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to create role");
+      await parseJsonResponseSafely<any>(res);
 
       toast({
         title: "Role Created",
@@ -206,7 +205,7 @@ export function RoleManagementTab() {
     } catch (err: any) {
       toast({
         title: "Creation Error",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
         variant: "destructive",
       });
     } finally {
@@ -221,10 +220,10 @@ export function RoleManagementTab() {
     try {
       const res = await fetch(`/api/roles/${deletingRole.id}`, {
         method: "DELETE",
+        credentials: "include",
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to delete role");
+      await parseJsonResponseSafely<any>(res);
 
       toast({
         title: "Role Removed",
@@ -236,7 +235,7 @@ export function RoleManagementTab() {
     } catch (err: any) {
       toast({
         title: "Delete Error",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
         variant: "destructive",
       });
     } finally {

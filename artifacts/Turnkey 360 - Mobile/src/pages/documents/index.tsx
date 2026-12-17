@@ -19,7 +19,7 @@ import { useToast } from "@/hooks/use-toast";
 
 export default function Documents() {
   const { toast } = useToast();
-  const { data: documents, isLoading } = useListDocuments();
+  const { data: documents, isLoading, isError, refetch } = useListDocuments();
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [previewDoc, setPreviewDoc] = useState<any | null>(null);
@@ -143,6 +143,12 @@ export default function Documents() {
       </div>
 
       {/* Documents Table */}
+      {isError && (
+        <div className="p-4 rounded-xl border border-destructive/30 bg-destructive/5 flex items-center justify-between gap-2 text-xs text-destructive">
+          <span>Unable to load documents.</span>
+          <Button size="sm" variant="outline" onClick={() => void refetch()}>Retry</Button>
+        </div>
+      )}
       <div className="rounded-xl border bg-card overflow-hidden overflow-x-auto shadow-2xs">
         <table className="w-full min-w-[720px] text-sm text-left">
           <thead className="bg-muted/50 text-muted-foreground border-b text-xs">

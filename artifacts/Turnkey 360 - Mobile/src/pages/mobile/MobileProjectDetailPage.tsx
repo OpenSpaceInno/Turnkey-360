@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { useParams, Link } from "wouter";
+import { useParams, useSearch, Link } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useGetProject,
@@ -25,10 +25,11 @@ import {
 } from "@workspace/api-client-react";
 import { canViewCommercials, getAllowedProjectTabsForRole } from "@/lib/role-navigation";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
-import { downloadAuthenticated, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { downloadAuthenticated, formatFriendlyErrorMessage, parseJsonResponseSafely } from "@/lib/authFetch";
 import { OperationalStatusReviewCard, ProjectFinancialComparisonPanel } from "@/components/projects/ProjectReviewPanels";
 import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
 import { useMobileProject } from "@/components/layout/mobile/MobileProjectContext";
+import { PromptInputDialog } from "@/components/common/PromptInputDialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -54,6 +55,11 @@ import { ProjectVariationsTab } from "@/components/field/ProjectVariationsTab";
 import { NewDocumentDialog } from "@/components/dialogs/communication-dialogs";
 import { ResolvedImage } from "@/components/common/ResolvedImage";
 import { RichTextViewer } from "@/components/mobile/RichTextViewer";
+import {
+  MobileApprovalDetailDialog,
+  MobileApprovalItem,
+} from "@/components/mobile/MobileApprovalDetailDialog";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
 import { useToast } from "@/hooks/use-toast";
 import {
   ChevronLeft,
@@ -114,6 +120,7 @@ function extractDprMeta(content?: string | null): any | null {
 
 export default function MobileProjectDetailPage() {
   const { id } = useParams();
+  const searchStr = useSearch();
   const projectId = parseInt(id || "0", 10);
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -122,7 +129,12 @@ export default function MobileProjectDetailPage() {
   const { data: user } = useGetCurrentUser();
   const role = user?.activeRole || "viewer";
   const canSeeBudget = canViewCommercials(role);
-  const { isModuleEnabled } = useTenantConfig();
+  const { isModuleEnabled, terminology } = useTenantConfig();
+  const dprLabel = terminology.dprLabel || "Daily Report";
+  const defectLabel = terminology.defectLabel || "Snag";
+  const workforceLabel = terminology.workforceLabel || "Workforce";
+  const clientLabel = terminology.clientLabel || "Client";
+  const projectLabel = terminology.projectLabel || "Project";
   const allowedTabs = useMemo(() => {
     const tabModuleMap: Record<string, string> = {
       tasks: "tasks",
@@ -134,6 +146,7 @@ export default function MobileProjectDetailPage() {
       budget: "finance",
       variations: "finance",
       documents: "documents",
+      "client-portal": "documents",
     };
     return new Set(
       getAllowedProjectTabsForRole(role).filter((tabId) => {
@@ -142,9 +155,9 @@ export default function MobileProjectDetailPage() {
       })
     );
   }, [role, isModuleEnabled]);
-  const canManageProject = ["admin", "project_manager"].includes(role);
-  const canFieldExecute = ["admin", "project_manager", "engineer", "supervisor", "qa_engineer"].includes(role);
-  const canUpdateTasks = ["admin", "project_manager", "engineer", "supervisor", "qa_engineer", "subcontractor"].includes(role);
+  const canManageProject = ["super_admin", "admin", "project_manager"].includes(role);
+  const canFieldExecute = ["super_admin", "admin", "project_manager", "engineer", "supervisor", "qa_engineer"].includes(role);
+  const canUpdateTasks = ["super_admin", "admin", "project_manager", "engineer", "supervisor", "qa_engineer", "subcontractor"].includes(role);
 
   const { data: project, isLoading, isError, error: projectError, refetch: refetchProject } = useGetProject(projectId, {
     query: { enabled: !!projectId, queryKey: getGetProjectQueryKey(projectId) },
@@ -156,7 +169,7 @@ export default function MobileProjectDetailPage() {
   const { data: raBills } = useListRaBills({ projectId }, { query: { enabled: enabled && canSeeBudget && allowedTabs.has("budget"), queryKey: getListRaBillsQueryKey({ projectId }) } });
   const { data: documents } = useListDocuments({ projectId }, { query: { enabled: enabled && allowedTabs.has("documents"), queryKey: getListDocumentsQueryKey({ projectId }) } });
   const { data: punchItems } = useListPunchListItems({ projectId }, { query: { enabled: enabled && allowedTabs.has("punchlist"), queryKey: getListPunchListItemsQueryKey({ projectId }) } });
-  const { data: communications } = useListCommunications({ projectId }, { query: { enabled: enabled && allowedTabs.has("dpr"), queryKey: getListCommunicationsQueryKey({ projectId }) } });
+  const { data: communications } = useListCommunications({ projectId }, { query: { enabled: enabled && allowedTabs.has("dpr") && isModuleEnabled("communications"), queryKey: getListCommunicationsQueryKey({ projectId }) } });
 
   const updateProject = useUpdateProject();
   const updateTask = useUpdateTask();
@@ -173,6 +186,16 @@ export default function MobileProjectDetailPage() {
     }
     return "overview";
   });
+
+  useEffect(() => {
+    const param = new URLSearchParams(searchStr).get("tab");
+    if (param) {
+      const normalized = param === "rabills" || param === "commercial-billing" ? "budget" : param;
+      if (allowedTabs.has(normalized)) {
+        setActiveTab(normalized);
+      }
+    }
+  }, [searchStr, projectId, allowedTabs]);
 
   useEffect(() => {
     if (!allowedTabs.has(activeTab)) {
@@ -196,6 +219,9 @@ export default function MobileProjectDetailPage() {
   const [drawingsOpen, setDrawingsOpen] = useState(false);
   const [advanceOpen, setAdvanceOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<any | null>(null);
+  const [revisionDprTarget, setRevisionDprTarget] = useState<any | null>(null);
+  const [submittingRevision, setSubmittingRevision] = useState(false);
+  const [detailDprItem, setDetailDprItem] = useState<MobileApprovalItem | null>(null);
 
   const [selectedTask, setSelectedTask] = useState<any | null>(null);
   const [taskProgress, setTaskProgress] = useState(0);
@@ -212,7 +238,13 @@ export default function MobileProjectDetailPage() {
   const projectDocs = useMemo(() => (documents || []).filter((d) => d.projectId === projectId), [documents, projectId]);
   const projectPunch = useMemo(() => (punchItems || []).filter((p) => p.projectId === projectId), [punchItems, projectId]);
   const projectDprs = useMemo(
-    () => (communications || []).filter((c) => c.projectId === projectId && c.subject.startsWith("DPR")),
+    () =>
+      (communications || []).filter(
+        (c) =>
+          c.projectId === projectId &&
+          (String((c as any).communicationType || "").toLowerCase() === "dpr" ||
+            String(c.subject || "").startsWith("DPR"))
+      ),
     [communications, projectId]
   );
 
@@ -271,10 +303,10 @@ export default function MobileProjectDetailPage() {
   const tabs = [
     { id: "overview", label: "Overview", icon: ClipboardList },
     { id: "tasks", label: `Tasks (${projectTasks.length})`, icon: CheckCircle2 },
-    { id: "dpr", label: `Site DPR (${projectDprs.length})`, icon: HardHat },
-    { id: "punchlist", label: `Snags${openPunchCount > 0 ? ` (${openPunchCount})` : ""}`, icon: AlertCircle },
+    { id: "dpr", label: `${dprLabel} (${projectDprs.length})`, icon: HardHat },
+    { id: "punchlist", label: `${defectLabel}s${openPunchCount > 0 ? ` (${openPunchCount})` : ""}`, icon: AlertCircle },
     { id: "quality", label: "Quality", icon: ShieldCheck },
-    { id: "labour", label: "Workforce", icon: Users },
+    { id: "labour", label: workforceLabel, icon: Users },
     { id: "equipment", label: "Equipment", icon: Truck },
     ...(canSeeBudget
       ? [
@@ -283,7 +315,7 @@ export default function MobileProjectDetailPage() {
         ]
       : []),
     { id: "documents", label: `Files (${projectDocs.length})`, icon: FileText },
-    { id: "client-portal", label: "Client Portal", icon: Award },
+    { id: "client-portal", label: `${clientLabel} Portal`, icon: Award },
   ].filter((t) => allowedTabs.has(t.id));
 
   const isImageFile = (name = "") => /\.(jpg|jpeg|png|webp|gif|heic|heif)$/i.test(name);
@@ -657,21 +689,136 @@ export default function MobileProjectDetailPage() {
             projectDprs.map((d) => {
               const meta = extractDprMeta(d.content);
               const dprPhotos: any[] = Array.isArray(meta?.photos) ? meta.photos : [];
+              const statusMatch = (d.subject || "").match(/\[STATUS:\s*([^\]]+)\]/i);
+              const dprStatus = String(meta?.status || statusMatch?.[1] || "submitted").toLowerCase().trim();
+              const cleanSubject = (d.subject || "").replace(/\s*\[STATUS:[^\]]+\]/i, "").trim();
+              const isPendingDpr = dprStatus === "submitted" || dprStatus === "revision_requested";
+
+              const handleMobileDprAction = async (action: "approve" | "revision") => {
+                if (action === "revision") {
+                  setRevisionDprTarget(d);
+                  return;
+                }
+                try {
+                  const res = await fetch(`/api/dpr/${d.id}/approve`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    credentials: "include",
+                    body: JSON.stringify({}),
+                  });
+                  await parseJsonResponseSafely(res);
+                  await invalidateWorkflowQueries(qc, projectId);
+                  toast({
+                    title: "DPR Approved",
+                    description: `${projectLabel} progress verified and updated.`,
+                  });
+                } catch (err: any) {
+                  toast({
+                    title: "Action failed",
+                    description: formatFriendlyErrorMessage(err, "Unable to update DPR."),
+                    variant: "destructive",
+                  });
+                }
+              };
+
               return (
                 <Card key={d.id} className="rounded-xl border-border/80">
                   <CardContent className="p-3.5 space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="text-xs font-bold text-foreground truncate">{d.subject}</p>
+                        <p className="text-xs font-bold text-foreground truncate">{cleanSubject || d.subject}</p>
                         <p className="text-[10px] text-muted-foreground">
                           {d.communicationDate ? format(new Date(d.communicationDate), "dd MMM yyyy, h:mm a") : ""}
                           {meta?.totalLabour != null ? ` · ${meta.totalLabour} workers` : ""}
+                          {dprStatus === "approved" && meta?.approvedBy ? ` · Approved by ${meta.approvedBy}` : ""}
                         </p>
                       </div>
-                      <Badge variant="outline" className="text-[9px] capitalize shrink-0">
-                        {(meta?.status || "submitted").replace(/_/g, " ")}
-                      </Badge>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "text-[9px] capitalize",
+                            dprStatus === "approved"
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                              : dprStatus === "revision_requested"
+                                ? "bg-amber-50 text-amber-700 border-amber-300"
+                                : "bg-blue-50 text-blue-700 border-blue-300"
+                          )}
+                        >
+                          {dprStatus.replace(/_/g, " ")}
+                        </Badge>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[10px] gap-1"
+                          onClick={() =>
+                            setDetailDprItem({
+                              id: d.id,
+                              type: "dpr",
+                              title: cleanSubject || d.subject,
+                              referenceNumber: `DPR-${String(d.id).padStart(4, "0")}`,
+                              projectId,
+                              projectName: typedProject.name,
+                              requesterOrVendor: `Logged by ${meta?.supervisor || d.participants || "Site Engineer"}`,
+                              amountOrQuantity: `${meta?.totalLabour ?? 0} Workers`,
+                              status: dprStatus,
+                              details: meta?.workExecuted || d.content || undefined,
+                              photos: dprPhotos,
+                              createdAt: d.communicationDate,
+                              pdfUrl: `/api/reports/dpr/${d.id}/pdf`,
+                              revisionNotes: meta?.revisionNotes || null,
+                              rawMeta: meta,
+                            })
+                          }
+                        >
+                          <Eye className="w-3 h-3" /> View
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[10px] gap-1"
+                          onClick={() => {
+                            void downloadAuthenticated(`/api/reports/dpr/${d.id}/pdf`, { openInTab: true }).catch((e) =>
+                              toast({
+                                variant: "destructive",
+                                title: "PDF Download Failed",
+                                description: formatFriendlyErrorMessage(e, "Could not open PDF."),
+                              })
+                            );
+                          }}
+                        >
+                          <Download className="w-3 h-3" /> PDF
+                        </Button>
+                      </div>
                     </div>
+
+                    {meta && (meta.weather || meta.skilledLabour != null || meta.hindrances) && (
+                      <div className="flex flex-wrap gap-1.5 text-[10px]">
+                        {(meta.skilledLabour != null || meta.unSkilledLabour != null) && (
+                          <Badge variant="secondary" className="text-[10px] font-normal">
+                            Skilled {meta.skilledLabour ?? 0} · Unskilled {meta.unSkilledLabour ?? 0}
+                          </Badge>
+                        )}
+                        {meta.weather && (
+                          <Badge variant="outline" className="text-[10px] font-normal capitalize">
+                            Weather: {meta.weather}
+                          </Badge>
+                        )}
+                        {meta.hindrances && (
+                          <Badge variant="outline" className="text-[10px] font-normal text-rose-700 border-rose-300 bg-rose-50">
+                            Hindrance Logged
+                          </Badge>
+                        )}
+                      </div>
+                    )}
+
+                    {dprStatus === "revision_requested" && meta?.revisionNotes && (
+                      <div className="p-2 rounded-lg border border-amber-300 bg-amber-50/70 text-[11px] text-amber-900">
+                        <span className="font-bold">Revision Requested: </span>
+                        {meta.revisionNotes}
+                      </div>
+                    )}
+
                     {meta?.workExecuted ? (
                       <RichTextViewer content={meta.workExecuted} />
                     ) : (
@@ -688,6 +835,26 @@ export default function MobileProjectDetailPage() {
                             />
                           </div>
                         ))}
+                      </div>
+                    )}
+
+                    {canManageProject && isPendingDpr && (
+                      <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-border/50">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-[11px] text-amber-700 border-amber-300"
+                          onClick={() => void handleMobileDprAction("revision")}
+                        >
+                          Revise
+                        </Button>
+                        <Button
+                          size="sm"
+                          className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white"
+                          onClick={() => void handleMobileDprAction("approve")}
+                        >
+                          Approve
+                        </Button>
                       </div>
                     )}
                   </CardContent>
@@ -754,7 +921,7 @@ export default function MobileProjectDetailPage() {
                                   status: (isResolved ? "open" : "resolved") as any,
                                 } as any,
                               });
-                              await qc.invalidateQueries({ queryKey: getListPunchListItemsQueryKey({ projectId }) });
+                              await invalidateWorkflowQueries(qc, projectId);
                               toast({ title: isResolved ? "Snag Reopened" : "Snag Marked Resolved" });
                             } catch {
                               toast({ title: "Could not update snag", variant: "destructive" });
@@ -778,7 +945,7 @@ export default function MobileProjectDetailPage() {
         <ProjectQualityTab
           projectId={projectId}
           projectStage={typedProject.status}
-          canManage={["admin", "qa_engineer", "engineer", "project_manager"].includes(role)}
+          canManage={["super_admin", "admin", "qa_engineer", "engineer", "project_manager"].includes(role)}
         />
       )}
       {activeTab === "labour" && <ProjectLabourTab projectId={projectId} />}
@@ -973,7 +1140,7 @@ export default function MobileProjectDetailPage() {
                     id: projectId,
                     data: { name: typedProject.name, status: next } as any,
                   });
-                  await qc.invalidateQueries({ queryKey: getGetProjectQueryKey(projectId) });
+                  await invalidateWorkflowQueries(qc, projectId);
                   setAdvanceOpen(false);
                   toast({ title: `Stage updated to ${LIFECYCLE.find((s) => s.key === next)?.label}` });
                 } catch (err: any) {
@@ -996,10 +1163,26 @@ export default function MobileProjectDetailPage() {
         <DialogContent className="max-w-sm rounded-2xl">
           <DialogHeader>
             <DialogTitle className="text-base">{selectedTask?.title}</DialogTitle>
-            <DialogDescription className="text-xs">Update completion percentage and status</DialogDescription>
+            <DialogDescription className="text-xs">
+              {selectedTask?.assignedToName ? `Assigned to ${selectedTask.assignedToName}` : "Update completion percentage and status"}
+              {selectedTask?.endDate ? ` · Due ${String(selectedTask.endDate).slice(0, 10)}` : ""}
+            </DialogDescription>
           </DialogHeader>
           {selectedTask && (
             <div className="space-y-3 py-1 text-xs">
+              {(selectedTask.description || selectedTask.priority) && (
+                <div className="p-2.5 rounded-xl bg-muted/40 border border-border/60 space-y-1.5">
+                  <Badge variant="outline" className="text-[10px] capitalize">
+                    Priority: {selectedTask.priority || "medium"}
+                  </Badge>
+                  {selectedTask.description && (
+                    <p className="text-[11px] text-muted-foreground whitespace-pre-line leading-relaxed">
+                      {String(selectedTask.description)}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {canUpdateTasks ? (
                 <>
                   <div className="flex justify-between font-semibold">
@@ -1036,6 +1219,24 @@ export default function MobileProjectDetailPage() {
                       </Button>
                     ))}
                   </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground">Status</Label>
+                    <select
+                      value={taskStatus}
+                      onChange={(e) => {
+                        const st = e.target.value;
+                        setTaskStatus(st);
+                        if (st === "completed") setTaskProgress(100);
+                      }}
+                      className="w-full h-9 rounded-lg border border-input bg-background px-2.5 text-xs font-medium"
+                    >
+                      <option value="todo">To Do</option>
+                      <option value="in_progress">In Progress</option>
+                      <option value="review">Ready for Check</option>
+                      <option value="blocked">Blocked / On Hold</option>
+                      <option value="completed">Completed</option>
+                    </select>
+                  </div>
                 </>
               ) : (
                 <p className="text-muted-foreground">
@@ -1065,7 +1266,7 @@ export default function MobileProjectDetailPage() {
                         status: taskStatus as any,
                       } as any,
                     });
-                    await qc.invalidateQueries({ queryKey: getListTasksQueryKey({ projectId }) });
+                    await invalidateWorkflowQueries(qc, projectId);
                     toast({ title: "Task Updated" });
                     setSelectedTask(null);
                   } catch {
@@ -1121,7 +1322,7 @@ export default function MobileProjectDetailPage() {
                   await createTask.mutateAsync({
                     data: { projectId, title: newTaskTitle.trim(), priority: newTaskPriority as any, status: "todo" },
                   });
-                  await qc.invalidateQueries({ queryKey: getListTasksQueryKey({ projectId }) });
+                  await invalidateWorkflowQueries(qc, projectId);
                   setNewTaskTitle("");
                   setNewTaskOpen(false);
                   toast({ title: "Task Created" });
@@ -1181,6 +1382,54 @@ export default function MobileProjectDetailPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      <MobileApprovalDetailDialog
+        item={detailDprItem}
+        open={Boolean(detailDprItem)}
+        onOpenChange={(open) => {
+          if (!open) setDetailDprItem(null);
+        }}
+        canAct={canManageProject}
+        onActionComplete={() => {
+          void refetchProject();
+        }}
+      />
+
+      <PromptInputDialog
+        open={Boolean(revisionDprTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRevisionDprTarget(null);
+        }}
+        title="Request Report Revision"
+        label="Revision notes for team"
+        defaultValue="Please verify quantities and update photos."
+        confirmLabel="Send for Revision"
+        busy={submittingRevision}
+        onConfirm={async (val) => {
+          if (!revisionDprTarget) return;
+          setSubmittingRevision(true);
+          try {
+            const res = await fetch(`/api/dpr/${revisionDprTarget.id}/request-revision`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              body: JSON.stringify({ notes: val || "Please update and resubmit report." }),
+            });
+            await parseJsonResponseSafely(res);
+            await invalidateWorkflowQueries(qc, projectId);
+            setRevisionDprTarget(null);
+            toast({ title: "Revision Requested", description: "Returned to team for updates." });
+          } catch (err: any) {
+            toast({
+              title: "Action failed",
+              description: formatFriendlyErrorMessage(err, "Unable to request revision."),
+              variant: "destructive",
+            });
+          } finally {
+            setSubmittingRevision(false);
+          }
+        }}
+      />
     </div>
   );
 }

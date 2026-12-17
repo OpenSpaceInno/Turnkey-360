@@ -22,7 +22,7 @@ export default function MobileProjectsPage() {
   const [, navigate] = useLocation();
   const { data: user } = useGetCurrentUser();
   const role = (user?.activeRole as string) || "viewer";
-  const canCreateProject = ["admin", "project_manager"].includes(role);
+  const canCreateProject = ["admin", "super_admin", "project_manager", "sales_manager"].includes(role);
   const canLogFieldReports = ["admin", "project_manager", "engineer", "supervisor", "qa_engineer"].includes(role);
   const { data: projects, isLoading } = useListProjects();
   const [search, setSearch] = useState("");

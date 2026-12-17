@@ -25,6 +25,7 @@ import { PwaActionRequiredList, PwaActionItem } from "../PwaActionRequiredList";
 import { PwaInsightEngine, PwaInsight } from "../PwaInsightEngine";
 import { useToast } from "@/hooks/use-toast";
 import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
 import {
   HardHat,
   Ruler,
@@ -322,7 +323,7 @@ export function SubcontractorPwaView({
       setMbItems([{ ...DEFAULT_MB_ITEM }]);
       refetchPortal();
       refetchMbs();
-      queryClient.invalidateQueries({ queryKey: ["measurement-books"] });
+      void invalidateWorkflowQueries(queryClient, activeProject?.id);
     } catch (err: any) {
       toast({
         variant: "destructive",

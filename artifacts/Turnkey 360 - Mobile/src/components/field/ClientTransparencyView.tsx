@@ -52,7 +52,7 @@ export const ClientTransparencyView: React.FC<ClientTransparencyViewProps> = ({
 }) => {
   const queryClient = useQueryClient();
   const { data: currentUser } = useGetCurrentUser();
-  const canSignOffVariations = ["viewer", "admin"].includes(currentUser?.activeRole || "");
+  const canSignOffVariations = ["super_admin", "admin", "viewer"].includes(currentUser?.activeRole || "");
   const [activeSection, setActiveSection] = useState<
     "overview" | "ipc" | "variations" | "finishes" | "rfis" | "dlp" | "handover" | "gallery"
   >("overview");

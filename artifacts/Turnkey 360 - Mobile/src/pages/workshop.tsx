@@ -351,6 +351,9 @@ export default function WorkshopProductionPage() {
                   <option value="custom_millwork">Custom Millwork / Veneer</option>
                   <option value="retail_fixture">Retail Display Fixture</option>
                   <option value="mep_prefab">MEP Skid / Duct Prefab</option>
+                  <option value="steel_precast">Steel / Precast Component</option>
+                  <option value="architectural_model">Architectural Scale / Mockup</option>
+                  <option value="custom_assembly">Custom Production Batch</option>
                 </select>
               </div>
               <div className="space-y-1">

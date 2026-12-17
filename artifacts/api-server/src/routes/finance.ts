@@ -915,7 +915,9 @@ router.post("/invoices/:id/record-payment", async (req, res): Promise<void> => {
   if (!assertTransition(res, existing.status, ["sent", "draft", "overdue"], "record invoice payment", me?.activeRole)) return;
 
   const invoiceAmount = Number(existing.totalWithTax || existing.amount);
-  const tds = Number(b.tdsAmount ?? (invoiceAmount * 0.02));
+  const workspace = await getTenantWorkspacePayload(me.tenantId).catch(() => null);
+  const isIndiaTenant = String(workspace?.taxConfig?.countryCode || "IN").toUpperCase() === "IN";
+  const tds = Number(b.tdsAmount ?? (isIndiaTenant ? invoiceAmount * 0.02 : 0));
   const netReceived = Number(b.netReceivedAmount ?? (invoiceAmount - tds));
   const paymentDate = b.paymentDate || new Date().toISOString().split("T")[0];
 
@@ -1452,7 +1454,22 @@ router.post("/vendor-invoices/:id/process-payment", async (req, res): Promise<vo
 
   // Synchronize Project Budget Actual Expenditure accurately and release PO committed balance
   if (existing.projectId) {
-    await syncBudgetActuals(existing.projectId, "MAT", paidAmount, "Material & Procurement Purchases");
+    let linkedBudgetItemId: number | null = null;
+    if (existing.purchaseOrderId) {
+      const [linkedPo] = await db
+        .select({ budgetItemId: purchaseOrdersTable.budgetItemId })
+        .from(purchaseOrdersTable)
+        .where(eq(purchaseOrdersTable.id, existing.purchaseOrderId))
+        .limit(1);
+      linkedBudgetItemId = linkedPo?.budgetItemId ?? null;
+    }
+    await syncBudgetActuals(
+      existing.projectId,
+      "MAT",
+      paidAmount,
+      "Material & Procurement Purchases",
+      linkedBudgetItemId,
+    );
     if (existing.purchaseOrderId) {
       const releaseAmt = Number(existing.poAmount || existing.amount || paidAmount);
       if (Number.isFinite(releaseAmt) && releaseAmt > 0) {
@@ -1461,6 +1478,9 @@ router.post("/vendor-invoices/:id/process-payment", async (req, res): Promise<vo
           .from(budgetItemsTable)
           .where(eq(budgetItemsTable.projectId, existing.projectId));
         const committedTarget =
+          (linkedBudgetItemId
+            ? budgetRows.find((b) => Number(b.id) === Number(linkedBudgetItemId) && Number(b.committed || 0) > 0)
+            : undefined) ||
           budgetRows.find((b) => Number(b.committed || 0) > 0 && b.costCode.toUpperCase() === "MAT") ||
           budgetRows.find((b) => Number(b.committed || 0) > 0);
         if (committedTarget) {
@@ -1492,6 +1512,8 @@ router.post("/vendor-invoices/:id/process-payment", async (req, res): Promise<vo
 });
 
 router.post("/finance/reset-track2-demo", gateInProduction, async (req, res): Promise<void> => {
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const tenantId = Number(me?.tenantId) || 1;
   await db
     .update(vendorInvoicesTable)
     .set({
@@ -1501,7 +1523,7 @@ router.post("/finance/reset-track2-demo", gateInProduction, async (req, res): Pr
       resolutionNotes: null,
       resolvedAt: null,
     })
-    .where(eq(vendorInvoicesTable.invoiceNumber, "VINV-2026-REC01"));
+    .where(and(eq(vendorInvoicesTable.tenantId, tenantId), eq(vendorInvoicesTable.invoiceNumber, "VINV-2026-REC01")));
 
   await db
     .update(vendorInvoicesTable)
@@ -1511,16 +1533,18 @@ router.post("/finance/reset-track2-demo", gateInProduction, async (req, res): Pr
       matchedAt: null,
       amount: "1495000",
       discrepancyType: "price_variance",
-      discrepancyNotes: "Invoiced amount ₹14,95,000 exceeds PO amount ₹14,50,000 by ₹45,000 (unapproved expediting surcharge).",
+      discrepancyNotes: "Invoiced amount 14,95,000 exceeds PO amount 14,50,000 by 45,000 (unapproved expediting surcharge).",
       resolutionNotes: null,
       resolvedAt: null,
     })
-    .where(eq(vendorInvoicesTable.invoiceNumber, "VINV-2026-DISC02"));
+    .where(and(eq(vendorInvoicesTable.tenantId, tenantId), eq(vendorInvoicesTable.invoiceNumber, "VINV-2026-DISC02")));
 
   res.json({ success: true, message: "Track 2 demo states reset successfully." });
 });
 
 router.post("/finance/reset-track3-demo", gateInProduction, async (req, res): Promise<void> => {
+  const me = req.user || (await getCurrentUser(req.headers["x-user-id"] as string));
+  const tenantId = Number(me?.tenantId) || 1;
   await db
     .update(expensesTable)
     .set({
@@ -1530,7 +1554,7 @@ router.post("/finance/reset-track3-demo", gateInProduction, async (req, res): Pr
       settledAt: null,
       settlementReference: null,
     })
-    .where(eq(expensesTable.billReferenceNumber, "CM-NF-8821"));
+    .where(and(eq(expensesTable.tenantId, tenantId), eq(expensesTable.billReferenceNumber, "CM-NF-8821")));
 
   await db
     .update(expensesTable)
@@ -1539,7 +1563,7 @@ router.post("/finance/reset-track3-demo", gateInProduction, async (req, res): Pr
       settledAt: null,
       settlementReference: null,
     })
-    .where(eq(expensesTable.billReferenceNumber, "IOC-PUN-0912"));
+    .where(and(eq(expensesTable.tenantId, tenantId), eq(expensesTable.billReferenceNumber, "IOC-PUN-0912")));
 
   res.json({ success: true, message: "Track 3 demo states reset successfully." });
 });
@@ -1686,6 +1710,7 @@ router.post("/expenses", async (req, res): Promise<void> => {
       materialQuantity: b.materialQuantity ? String(b.materialQuantity) : null,
       materialUnit: b.materialUnit ? String(b.materialUnit).slice(0, 32) : null,
       creditedToInventory: false,
+      budgetItemId: b.budgetItemId ? Number(b.budgetItemId) : null,
       status: requestedStatus,
       submittedById: me.id,
     });
@@ -1810,6 +1835,7 @@ router.post("/expenses/quick-voucher", async (req, res): Promise<void> => {
         : null,
       materialUnit: b.materialUnit ? String(b.materialUnit).slice(0, 32) : null,
       creditedToInventory: Boolean(creditedToInventory),
+      budgetItemId: b.budgetItemId ? Number(b.budgetItemId) : null,
       status: "submitted",
       submittedById: me.id,
     });
@@ -1849,7 +1875,13 @@ router.post("/expenses/:id/approve", async (req, res): Promise<void> => {
       approvedAt: new Date(),
     });
 
-  await syncBudgetActuals(e!.projectId, "SITE_EXP", Number(e!.amount), "Site Petty Cash & Field Expenses");
+  await syncBudgetActuals(
+    e!.projectId,
+    "SITE_EXP",
+    Number(e!.amount),
+    "Site Petty Cash & Field Expenses",
+    e!.budgetItemId ?? null,
+  );
 
   const expAppStr = await formatTenantMoney(e!.amount, Number(me.tenantId) || 1);
   await emitWorkflowEvent({

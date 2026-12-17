@@ -127,6 +127,7 @@ router.get("/reports/dpr/:id/pdf", authenticateUser, async (req: Request, res: R
     if (dprRecord.c.projectId && !(await ensureProjectAccess(req, res, dprRecord.c.projectId))) return;
     const me = await resolveRequestUser(req);
     const { company, workspace } = await getCompanyAndWorkspace(Number(dprRecord.c.tenantId || me.tenantId) || 1);
+    const taxCfg = workspace.taxConfig;
     const contentText = dprRecord.c.content || "";
     const metaRaw = contentText.match(/\[DPR_META\]([\s\S]*?)\[\/DPR_META\]/);
     let meta: any = {};
@@ -150,7 +151,7 @@ router.get("/reports/dpr/:id/pdf", authenticateUser, async (req: Request, res: R
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>DPR_${dprRecord.p?.name || "Project"}_${reportDate.replace(/\s+/g, "_")}</title>
+  <title>DPR_${escHtml(dprRecord.p?.name || "Project")}_${escHtml(reportDate.replace(/\s+/g, "_"))}</title>
   <style>
     @page { size: A4 portrait; margin: 12mm 15mm; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1e293b; margin: 0; padding: 20px; font-size: 12px; line-height: 1.4; background: #fff; }
@@ -184,7 +185,7 @@ router.get("/reports/dpr/:id/pdf", authenticateUser, async (req: Request, res: R
   <div class="header">
     <div>
       <div class="company-title">${escHtml(company.companyName)}</div>
-      <div class="company-sub">CIN: ${escHtml(company.cin)} • GSTIN: ${escHtml(company.gstin)} • PAN: ${escHtml(company.pan)}</div>
+      <div class="company-sub">${[company.cin ? `Reg: ${company.cin}` : "", company.gstin ? `${taxCfg.taxIdLabel || "Tax ID"}: ${company.gstin}` : "", company.pan ? `PAN: ${company.pan}` : ""].filter(Boolean).map(escHtml).join(" • ")}</div>
       <div class="company-sub">${escHtml(company.address)}</div>
     </div>
     <div style="text-align: right;">
@@ -240,10 +241,10 @@ ${escHtml(meta.workExecuted || contentText.replace(/\[DPR_META\][\s\S]*?\[\/DPR_
           .map(
             (q: any) => `
       <tr>
-        <td>${q.title || q.name || q.description || "Site Activity"}</td>
-        <td>${q.location || "Ground Floor"}</td>
-        <td style="text-align: right; font-weight: 700;">${q.quantity || q.measuredQty || "-"}</td>
-        <td style="text-align: center;">${q.unit || "Nos"}</td>
+        <td>${escHtml(q.title || q.name || q.description || "Site Activity")}</td>
+        <td>${escHtml(q.location || "Project Area")}</td>
+        <td style="text-align: right; font-weight: 700;">${escHtml(q.quantity || q.measuredQty || "-")}</td>
+        <td style="text-align: center;">${escHtml(q.unit || "Nos")}</td>
       </tr>`
           )
           .join("")}
@@ -252,26 +253,26 @@ ${escHtml(meta.workExecuted || contentText.replace(/\[DPR_META\][\s\S]*?\[\/DPR_
         : ""
       }
 
-  <div class="section-title">3. Machinery, Tools & Equipment Deployed</div>
+  <div class="section-title">3. Equipment, Tools &amp; Resources Deployed</div>
   <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; margin-bottom: 14px; font-size: 11px;">
-    ${meta.machinery || "Standard civil & MEP tooling deployed on site."}
+    ${escHtml(meta.machinery || "Standard operational tooling deployed.")}
   </div>
 
-  <div class="section-title">4. Site Hindrances, Safety & Delay Notes</div>
+  <div class="section-title">4. Hindrances, Safety &amp; Delay Notes</div>
   <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; margin-bottom: 14px; font-size: 11px;">
-    ${meta.hindrances || "No critical safety violations or statutory hindrances reported."}
+    ${escHtml(meta.hindrances || "No critical safety violations or hindrances reported.")}
   </div>
 
   <div class="sign-row">
     <div class="sign-box">
       <strong>Prepared By</strong><br>
-      ${meta.supervisor || dprRecord.u || "Site Engineer"}<br>
-      <span style="font-size: 8px; color: #94a3b8;">Site In-Charge</span>
+      ${escHtml(meta.supervisor || dprRecord.u || "Field Lead")}<br>
+      <span style="font-size: 8px; color: #94a3b8;">Project In-Charge</span>
     </div>
     <div class="sign-box">
       <strong>Verified By</strong><br>
-      ${meta.approvedBy || "Lead Project Manager"}<br>
-      <span style="font-size: 8px; color: #94a3b8;">${meta.approvedAt ? new Date(meta.approvedAt).toLocaleDateString("en-IN") : "Pending Review"}</span>
+      ${escHtml(meta.approvedBy || "Project Manager")}<br>
+      <span style="font-size: 8px; color: #94a3b8;">${escHtml(meta.approvedAt ? new Date(meta.approvedAt).toLocaleDateString(workspace.locale || "en-US") : "Pending Review")}</span>
     </div>
     <div class="sign-box">
       <strong>Client Representative</strong><br>
@@ -347,7 +348,7 @@ router.get("/reports/ra-bills/:id/pdf", authenticateUser, requireRole(["admin", 
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>RA_Bill_${bill.b.billNumber}</title>
+  <title>RA_Bill_${escHtml(bill.b.billNumber)}</title>
   <style>
     @page { size: A4 portrait; margin: 12mm 15mm; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 0; padding: 20px; font-size: 11px; line-height: 1.4; background: #fff; }
@@ -411,8 +412,8 @@ router.get("/reports/ra-bills/:id/pdf", authenticateUser, requireRole(["admin", 
     </div>
     <div class="card">
       <div class="card-label">Certified Completion</div>
-      <div class="card-value">${bill.b.workCompletionPercent || 100}% Milestone</div>
-      <div style="font-size: 10px; color: #64748b;">Milestone: ${escHtml(bill.b.milestone || "Civil & MEP Structure")}</div>
+      <div class="card-value">${escHtml(bill.b.workCompletionPercent || 100)}% Milestone</div>
+      <div style="font-size: 10px; color: #64748b;">Milestone: ${escHtml(bill.b.milestone || "Scope Execution")}</div>
     </div>
   </div>
 
@@ -429,10 +430,10 @@ router.get("/reports/ra-bills/:id/pdf", authenticateUser, requireRole(["admin", 
       <tr>
         <td style="text-align: center; font-weight: 700;">01</td>
         <td>
-          <strong>${bill.b.description || bill.b.milestone || "Execution Work Package Certification"}</strong>
-          ${mbs.length > 0 ? `<div style="font-size: 9px; color: #64748b; margin-top: 2px;">Linked Measurement Books: ${mbs.map((m) => m.mbNumber).join(", ")}</div>` : ""}
+          <strong>${escHtml(bill.b.description || bill.b.milestone || "Execution Work Package Certification")}</strong>
+          ${mbs.length > 0 ? `<div style="font-size: 9px; color: #64748b; margin-top: 2px;">Linked Measurement Books: ${mbs.map((m) => escHtml(m.mbNumber)).join(", ")}</div>` : ""}
         </td>
-        <td style="text-align: center; font-weight: 700;">${bill.b.workCompletionPercent || 100}%</td>
+        <td style="text-align: center; font-weight: 700;">${escHtml(bill.b.workCompletionPercent || 100)}%</td>
         <td class="text-right font-mono" style="font-weight: 700;">${fmt(gross)}</td>
       </tr>
       <tr>
@@ -541,7 +542,7 @@ router.get("/reports/invoices/:id/pdf", authenticateUser, requireRole(["admin", 
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>TAX_INVOICE_${inv.i.invoiceNumber}</title>
+  <title>TAX_INVOICE_${escHtml(inv.i.invoiceNumber)}</title>
   <style>
     @page { size: A4 portrait; margin: 12mm 15mm; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 0; padding: 20px; font-size: 11px; line-height: 1.4; background: #fff; }

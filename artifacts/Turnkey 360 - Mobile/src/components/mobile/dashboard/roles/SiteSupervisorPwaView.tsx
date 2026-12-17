@@ -9,6 +9,7 @@ import { NoProjectAssignedCard } from "@/components/mobile/NoProjectAssignedCard
 import { QuickPunchDialog } from "@/components/field/QuickPunchDialog";
 import { QuickMaterialRequestDialog } from "@/components/field/QuickMaterialRequestDialog";
 import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
+import { MyMaterialRequestsCard } from "@/components/field/MyMaterialRequestsCard";
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 import { QuickRichNoteDialog } from "@/components/field/QuickRichNoteDialog";
 import { useLocation } from "wouter";
@@ -16,6 +17,7 @@ import { ArrowUpRight } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
 import {
   Users,
   HardHat,
@@ -54,7 +56,9 @@ export function SiteSupervisorPwaView({
   const { toast } = useToast();
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
-  const { presets } = useTenantConfig();
+  const { presets, isModuleEnabled } = useTenantConfig();
+  const procurementEnabled = isModuleEnabled("procurement");
+  const financeEnabled = isModuleEnabled("finance");
   const activityPresets = useMemo(() => {
     const acts = presets?.activities;
     if (Array.isArray(acts) && acts.length > 0) {
@@ -165,6 +169,7 @@ export function SiteSupervisorPwaView({
         description: data.message || `Saved attendance for ${totalWorkers} workers.`,
       });
       refetchSupervisor();
+      void invalidateWorkflowQueries(queryClient, projectId);
     },
     onError: (err: any) => {
       toast({
@@ -379,12 +384,21 @@ export function SiteSupervisorPwaView({
         </div>
       </Card>
 
-      <MySiteExpenseRequestsCard
-        projectId={projectId}
-        compact
-        maxItems={3}
-        title="My Site Expense Requests"
-      />
+      {financeEnabled && (
+        <MySiteExpenseRequestsCard
+          projectId={projectId}
+          compact
+          maxItems={3}
+        />
+      )}
+
+      {procurementEnabled && (
+        <MyMaterialRequestsCard
+          projectId={projectId}
+          compact
+          maxItems={3}
+        />
+      )}
 
       {/* Modals */}
       <QuickPunchDialog

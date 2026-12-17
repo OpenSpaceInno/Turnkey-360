@@ -1,5 +1,6 @@
 import { useState, useMemo } from "react";
 import { downloadAuthenticated, parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
 
 function MbVerifyCard({ mb, onVerified }: { mb: any; onVerified: () => void }) {
   const [verifications, setVerifications] = useState<Record<number, string>>(
@@ -93,10 +94,12 @@ import { StepDprWizardModal } from "@/components/field/StepDprWizardModal";
 import { QuickPunchDialog } from "@/components/field/QuickPunchDialog";
 import { QuickMaterialRequestDialog } from "@/components/field/QuickMaterialRequestDialog";
 import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
+import { MyMaterialRequestsCard } from "@/components/field/MyMaterialRequestsCard";
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 import { QuickRichNoteDialog } from "@/components/field/QuickRichNoteDialog";
 import { Link, useLocation } from "wouter";
 import { useToast } from "@/hooks/use-toast";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import {
   HardHat,
   Clock,
@@ -129,6 +132,9 @@ export function SiteEngineerPwaView({
   const { toast } = useToast();
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
+  const { isModuleEnabled } = useTenantConfig();
+  const procurementEnabled = isModuleEnabled("procurement");
+  const financeEnabled = isModuleEnabled("finance");
 
   const { data: tasksRaw, isLoading: loadingTasks } = useListTasks();
   const { data: punchItemsRaw } = useListPunchListItems();
@@ -151,6 +157,7 @@ export function SiteEngineerPwaView({
   const [selectedTask, setSelectedTask] = useState<any | null>(null);
   const [progressInput, setProgressInput] = useState<number>(50);
   const [qtyInput, setQtyInput] = useState<string>("");
+  const [submitForPmReview, setSubmitForPmReview] = useState<boolean>(false);
 
   // Query Today's DPR
   const { data: todayDpr, refetch: refetchDpr } = useQuery({
@@ -216,7 +223,13 @@ export function SiteEngineerPwaView({
     if (!selectedTask) return;
     try {
       const nextProgress = Math.min(100, Math.max(0, Number(progressInput)));
-      const nextStatus = nextProgress >= 100 ? "completed" : "in_progress";
+      const nextStatus = submitForPmReview
+        ? "review"
+        : nextProgress >= 100
+          ? "completed"
+          : nextProgress > 0
+            ? "in_progress"
+            : "todo";
 
       await updateTask.mutateAsync({
         id: selectedTask.id,
@@ -229,12 +242,12 @@ export function SiteEngineerPwaView({
         } as any,
       });
 
-      queryClient.invalidateQueries({ queryKey: ["tasks"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
+      await invalidateWorkflowQueries(queryClient, selectedTask.projectId);
       toast({
-        title: "Task Progress Updated",
+        title: submitForPmReview ? "Submitted for PM Review" : "Task Progress Updated",
         description: `Set to ${nextProgress}% (${nextStatus.replace("_", " ")}).`,
       });
+      setSubmitForPmReview(false);
       setSelectedTask(null);
     } catch {
       toast({ title: "Failed to update task", variant: "destructive" });
@@ -353,8 +366,7 @@ export function SiteEngineerPwaView({
           { id: firstSnag.id, data: { ...firstSnag, status: "resolved" } as any },
           {
             onSuccess: () => {
-              queryClient.invalidateQueries({ queryKey: ["punch_list_items"] });
-              queryClient.invalidateQueries({ queryKey: ["/api/punch-list-items"] });
+              void invalidateWorkflowQueries(queryClient, firstSnag.projectId ?? projectId);
               toast({
                 title: "Issue Verified & Resolved",
                 description: `${firstSnag.title} has been closed.`,
@@ -519,12 +531,21 @@ export function SiteEngineerPwaView({
         </div>
       )}
 
-      <MySiteExpenseRequestsCard
-        projectId={projectId}
-        compact
-        maxItems={3}
-        title="My Site Expense Requests"
-      />
+      {financeEnabled && (
+        <MySiteExpenseRequestsCard
+          projectId={projectId}
+          compact
+          maxItems={3}
+        />
+      )}
+
+      {procurementEnabled && (
+        <MyMaterialRequestsCard
+          projectId={projectId}
+          compact
+          maxItems={3}
+        />
+      )}
 
       {/* Modals wired strictly to assigned projectId */}
       <StepDprWizardModal
@@ -611,6 +632,21 @@ export function SiteEngineerPwaView({
                   <span className="text-xs text-muted-foreground font-mono">Qty</span>
                 </div>
               </div>
+
+              <label className="flex items-center gap-2 p-2.5 rounded-xl border border-border/80 bg-muted/40 cursor-pointer text-xs">
+                <input
+                  type="checkbox"
+                  checked={submitForPmReview}
+                  onChange={(e) => setSubmitForPmReview(e.target.checked)}
+                  className="rounded border-input accent-primary"
+                />
+                <span>
+                  <strong className="text-foreground">Submit for PM Review</strong>
+                  <span className="block text-[10px] text-muted-foreground">
+                    Adds this task to Project Manager&apos;s Approvals &amp; Review queue
+                  </span>
+                </span>
+              </label>
             </div>
           )}
 
@@ -652,7 +688,7 @@ export function SiteEngineerPwaView({
                     key={mb.id}
                     mb={mb}
                     onVerified={() => {
-                      queryClient.invalidateQueries({ queryKey: ["measurement-books"] });
+                      void invalidateWorkflowQueries(queryClient, mb.projectId ?? projectId);
                       setMbVerifyOpen(false);
                       toast({
                         title: "Joint Measurement Certified",

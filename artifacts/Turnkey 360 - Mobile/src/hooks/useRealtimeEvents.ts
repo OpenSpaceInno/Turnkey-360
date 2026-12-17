@@ -204,6 +204,7 @@ export function useRealtimeEvents() {
       es.addEventListener("dpr_updated", (e: MessageEvent) => {
         const payload = parsePayload(e);
         queryClient.invalidateQueries({ queryKey: ["approvals_summary"] });
+        queryClient.invalidateQueries({ queryKey: ["dpr_list"] });
         queryClient.invalidateQueries({ queryKey: ["/api/dpr/today"] });
         queryClient.invalidateQueries({ queryKey: ["dpr_today"] });
         queryClient.invalidateQueries({ queryKey: ["/api/dpr/pending-approvals"] });
@@ -332,7 +333,11 @@ export function useRealtimeEvents() {
       });
 
       es.addEventListener("task_updated", () => {
+        queryClient.invalidateQueries({ queryKey: ["tasks"] });
         queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
+        queryClient.invalidateQueries({
+          predicate: (q) => typeof q.queryKey[0] === "string" && String(q.queryKey[0]).startsWith("/api/tasks"),
+        });
         queryClient.invalidateQueries({
           predicate: (q) => typeof q.queryKey[0] === "string" && String(q.queryKey[0]).startsWith("/api/projects"),
         });

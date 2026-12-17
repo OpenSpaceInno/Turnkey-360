@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { QuickExpenseDialog } from "./QuickExpenseDialog";
 import { useToast } from "@/hooks/use-toast";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { formatMoney } from "@/lib/currency";
 import { cn } from "@/lib/utils";
@@ -70,7 +71,7 @@ export function MySiteExpenseRequestsCard({
   projectId,
   compact = false,
   maxItems,
-  title = "My Site Expense Requests",
+  title,
 }: {
   projectId?: number;
   compact?: boolean;
@@ -78,6 +79,10 @@ export function MySiteExpenseRequestsCard({
   title?: string;
 }) {
   const { toast } = useToast();
+  const { terminology } = useTenantConfig();
+  const siteLabel = terminology.siteLabel || "Site";
+  const projectLabel = terminology.projectLabel || "Project";
+  const resolvedTitle = title || `My ${siteLabel} Expense Requests`;
   const queryClient = useQueryClient();
   const [requestOpen, setRequestOpen] = useState(false);
   const [withdrawTarget, setWithdrawTarget] = useState<any | null>(null);
@@ -141,7 +146,7 @@ export function MySiteExpenseRequestsCard({
             <div className="min-w-0">
               <CardTitle className={cn("flex items-center gap-2", compact ? "text-sm" : "text-base")}>
                 <Banknote className="w-4 h-4 text-amber-600 shrink-0" />
-                <span className="truncate">{title}</span>
+                <span className="truncate">{resolvedTitle}</span>
               </CardTitle>
               <CardDescription className="text-xs mt-0.5">
                 {pendingCount} awaiting review · {formatMoney(approvedOrSettledTotal)} approved / settled
@@ -173,7 +178,7 @@ export function MySiteExpenseRequestsCard({
           ) : visibleItems.length === 0 ? (
             <div className="rounded-xl border border-dashed p-5 text-center space-y-2 text-xs text-muted-foreground">
               <Receipt className="w-6 h-6 mx-auto opacity-40" />
-              <p>No site expense requests raised yet.</p>
+              <p>No {siteLabel.toLowerCase()} expense requests raised yet.</p>
             </div>
           ) : (
             <div className="space-y-2">
@@ -190,8 +195,8 @@ export function MySiteExpenseRequestsCard({
                         <ExpenseStatusBadge status={exp.status} />
                       </div>
                       <p className="text-[11px] text-muted-foreground">
-                        {exp.projectName || `Project #${exp.projectId}`} ·{" "}
-                        {MODE_LABELS[exp.paymentMode] || "Site Expense"}
+                        {exp.projectName || `${projectLabel} #${exp.projectId}`} ·{" "}
+                        {MODE_LABELS[exp.paymentMode] || `${siteLabel} Expense`}
                         {exp.vendorOrShopName ? ` · ${exp.vendorOrShopName}` : ""}
                         {exp.expenseDate ? ` · ${exp.expenseDate}` : ""}
                       </p>

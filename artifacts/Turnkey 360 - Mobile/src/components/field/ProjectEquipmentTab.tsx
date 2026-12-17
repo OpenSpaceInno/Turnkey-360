@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
 import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 interface ProjectEquipmentTabProps {
@@ -24,15 +25,18 @@ interface ProjectEquipmentTabProps {
 
 const CATEGORIES = [
   "all",
-  "concrete",
-  "lifting",
+  "machinery",
   "power",
-  "scaffolding",
   "tools",
+  "lifting",
+  "scaffolding",
+  "concrete",
+  "compute_assets",
 ];
 
 export const ProjectEquipmentTab: React.FC<ProjectEquipmentTabProps> = ({ projectId }) => {
   const queryClient = useQueryClient();
+  const { domainKey } = useTenantConfig();
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
   const [isLogOpen, setIsLogOpen] = useState(false);
@@ -41,7 +45,7 @@ export const ProjectEquipmentTab: React.FC<ProjectEquipmentTabProps> = ({ projec
   // New Equipment Form State
   const [newEquipment, setNewEquipment] = useState({
     name: "",
-    category: "concrete",
+    category: domainKey === "software_it" ? "compute_assets" : domainKey === "construction" || domainKey === "infrastructure" ? "concrete" : "tools",
     ownershipType: "hired",
     rateType: "daily",
     rate: 1800,

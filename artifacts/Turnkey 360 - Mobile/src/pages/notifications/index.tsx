@@ -39,7 +39,7 @@ function getNotifLink(notif: any): string {
 
 export default function Notifications() {
   const [, navigate] = useLocation();
-  const { data: notifications, isLoading, refetch } = useListNotifications();
+  const { data: notifications, isLoading, isError, refetch } = useListNotifications();
   const markRead = useMarkNotificationRead();
   const clearNotifications = useClearNotifications();
   const [activeCategory, setActiveCategory] = useState<Category>("all");
@@ -64,6 +64,15 @@ export default function Notifications() {
 
   if (isLoading) {
     return <div className="p-6">Loading notifications...</div>;
+  }
+
+  if (isError) {
+    return (
+      <div className="p-6 text-center space-y-2 border rounded-lg bg-destructive/5 border-destructive/30 max-w-4xl mx-auto">
+        <p className="text-sm font-medium text-destructive">Failed to load notifications.</p>
+        <Button size="sm" variant="outline" onClick={() => void refetch()}>Retry</Button>
+      </div>
+    );
   }
 
   const categories: { key: Category; label: string }[] = [

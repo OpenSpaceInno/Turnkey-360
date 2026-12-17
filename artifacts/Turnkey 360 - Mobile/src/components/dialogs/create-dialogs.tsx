@@ -200,7 +200,7 @@ export function NewLeadDialog({ trigger }: { trigger: ReactNode }) {
               placeholder="Bandra West, Mumbai"
             />
           </Field>
-          <Field label="Budget estimate (INR)">
+          <Field label={`Budget estimate (${getCurrencySymbol()})`}>
             <Input
               type="number"
               value={form.budgetEstimate}

@@ -15,6 +15,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { formatMoney } from "@/lib/currency";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { PwaKpiGrid, PwaKpiItem } from "../PwaKpiGrid";
 import { RichNoteEditor } from "@/components/mobile/RichNoteEditor";
 import { useToast } from "@/hooks/use-toast";
@@ -37,6 +39,9 @@ interface SalesManagerPwaViewProps {
 
 export function SalesManagerPwaView(_props: SalesManagerPwaViewProps) {
   const { toast } = useToast();
+  const { terminology } = useTenantConfig();
+  const siteLabel = terminology.siteLabel || "Site";
+  const clientLabel = terminology.clientLabel || "Client";
   const { data: leadsRaw, refetch: refetchLeads } = useListLeads();
   const leads = Array.isArray(leadsRaw) ? leadsRaw : [];
 
@@ -60,14 +65,14 @@ export function SalesManagerPwaView(_props: SalesManagerPwaViewProps) {
         credentials: "include",
         body: JSON.stringify({
           visitDate: new Date().toISOString().slice(0, 10),
-          siteAddress: visitAddress || visitLead.location || "Client Site",
+          siteAddress: visitAddress || visitLead.location || `${clientLabel} ${siteLabel}`,
           observations: visitNotesHtml,
           photos: visitPhotos,
         }),
       });
-      if (!res.ok) throw new Error("Failed to save site visit");
+      await parseJsonResponseSafely<any>(res);
       toast({
-        title: "Feasibility Visit Logged",
+        title: `Feasibility Visit Logged`,
         description: `Observations saved for ${visitLead.customerName}.`,
       });
       setVisitLead(null);
@@ -76,7 +81,7 @@ export function SalesManagerPwaView(_props: SalesManagerPwaViewProps) {
       setVisitPhotos([]);
       refetchLeads();
     } catch (err: any) {
-      toast({ title: "Save Failed", description: err?.message, variant: "destructive" });
+      toast({ title: "Save Failed", description: formatFriendlyErrorMessage(err), variant: "destructive" });
     } finally {
       setSavingVisit(false);
     }
@@ -107,9 +112,9 @@ export function SalesManagerPwaView(_props: SalesManagerPwaViewProps) {
         <CardContent className="p-4 flex items-center justify-between gap-2">
           <div>
             <p className="text-[11px] text-indigo-300 font-semibold uppercase tracking-wider">
-              Sales &amp; Client Enquiry
+              Sales &amp; {clientLabel} Enquiry
             </p>
-            <h2 className="text-base font-black">Leads &amp; Site Visits</h2>
+            <h2 className="text-base font-black">Leads &amp; {siteLabel} Visits</h2>
           </div>
           <Link href="/leads">
             <Button size="sm" className="h-8 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold gap-1">

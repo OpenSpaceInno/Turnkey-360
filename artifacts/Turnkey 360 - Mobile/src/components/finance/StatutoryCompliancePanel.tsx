@@ -19,11 +19,16 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { downloadAuthenticated, parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { useToast } from "@/hooks/use-toast";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
 
 export const StatutoryCompliancePanel: React.FC = () => {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { taxConfig, currency } = useTenantConfig();
+  const isIndia = (taxConfig.countryCode || "IN").toUpperCase() === "IN";
+  const taxLabel = taxConfig.taxLabel || "Tax";
+  const taxIdLabel = taxConfig.taxIdLabel || "Tax ID";
   const currentMonth = new Date().getMonth() + 1;
   const currentYear = new Date().getFullYear();
 
@@ -35,9 +40,10 @@ export const StatutoryCompliancePanel: React.FC = () => {
   const [tdsSubcontractorType, setTdsSubcontractorType] = useState<string>("company");
   const [tdsHasPan, setTdsHasPan] = useState<boolean>(true);
 
-  // Query TDS calculation
+  // Query TDS calculation (India statutory withholding)
   const { data: tdsResult } = useQuery({
     queryKey: ["compliance-tds", tdsBillAmount, tdsSubcontractorType, tdsHasPan],
+    enabled: isIndia,
     queryFn: async () => {
       const res = await fetch("/api/compliance/subcontractor-tds", {
         method: "POST",
@@ -115,9 +121,11 @@ export const StatutoryCompliancePanel: React.FC = () => {
         </div>
       )}
       {/* ─────────────────────────────────────────────────────────────────────────────
-          1. GSTR-1 OUTWARD SUPPLY EXPORT
+          1. STATUTORY TAX & OUTWARD SUPPLY COMPLIANCE (Country-Aware)
          ───────────────────────────────────────────────────────────────────────────── */}
-      <Card className="border-border/80 shadow-xs">
+      {isIndia ? (
+        <>
+          <Card className="border-border/80 shadow-xs">
         <CardHeader className="pb-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -292,6 +300,23 @@ export const StatutoryCompliancePanel: React.FC = () => {
           )}
         </CardContent>
       </Card>
+        </>
+      ) : (
+        <Card className="border-border/80 shadow-xs">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base font-bold flex items-center gap-2">
+              <FileCheck className="w-5 h-5 text-emerald-600" />
+              Statutory {taxLabel} &amp; Withholding Summary ({taxConfig.countryCode || "Global"})
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Configured jurisdiction uses {taxLabel} ({taxConfig.defaultTaxRate ?? 0}% default rate) · Registration Label: {taxIdLabel} · Settlement Currency: {currency}.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            Indian GSTR-1 &amp; TDS Section 194C/194J engines are automatically hidden for non-India workspaces. Use ERP Connectors or Invoice PDF exports for local {taxLabel} filing.
+          </CardContent>
+        </Card>
+      )}
 
       {/* ─────────────────────────────────────────────────────────────────────────────
           3. BANK STATEMENT RECONCILIATION

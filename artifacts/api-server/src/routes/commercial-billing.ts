@@ -201,7 +201,7 @@ router.post(
         status: "draft",
         termsAndConditions:
           termsAndConditions ||
-          "1. 5% Retention withheld until defect liability period completion.\n2. TDS under Section 194C deducted on all progressive payments.\n3. Defective work rectifications at subcontractor expense within 48h notice.",
+          "1. Security retention withheld per agreement until completion / DLP closure.\n2. Applicable statutory tax & withholding deducted on progressive payments.\n3. Defective deliverables or workmanship rectified at vendor expense within 48h notice.",
         createdById: user?.id || null,
       });
 

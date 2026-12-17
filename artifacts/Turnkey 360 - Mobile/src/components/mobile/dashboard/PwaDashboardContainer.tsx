@@ -33,6 +33,7 @@ export function PwaDashboardContainer() {
 
   const activeRole = (user?.activeRole as string) || "engineer";
   const isPlatformConsoleMode = Boolean((user as any)?.isSuperAdmin && !(user as any)?.previewTenant);
+  const { isModuleEnabled } = useTenantConfig();
   const { enabledModules, terminology } = useTenantConfig();
   const [quickDialog, setQuickDialog] = useState<PersonaDialogAction | null>(null);
 
@@ -69,7 +70,7 @@ export function PwaDashboardContainer() {
         onQuickDialog={handleQuickDialog}
       />
 
-      {activeRole !== "viewer" && activeRole !== "admin" && activeRole !== "super_admin" && (
+      {isModuleEnabled("workforce") && activeRole !== "viewer" && activeRole !== "admin" && activeRole !== "super_admin" && (
         <MobileAttendanceWidget
           projectId={activeProject?.id}
           projectName={activeProject?.name || "No project assigned"}

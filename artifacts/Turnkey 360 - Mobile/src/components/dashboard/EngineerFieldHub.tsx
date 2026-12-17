@@ -43,18 +43,24 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
+import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 
 import { StepDprWizardModal } from "@/components/field/StepDprWizardModal";
 import { QuickAttendanceDialog } from "@/components/field/QuickAttendanceDialog";
 import { QuickPunchDialog } from "@/components/field/QuickPunchDialog";
 import { QuickExpenseDialog } from "@/components/field/QuickExpenseDialog";
 import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
+import { MyMaterialRequestsCard } from "@/components/field/MyMaterialRequestsCard";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { QuickMaterialRequestDialog } from "@/components/field/QuickMaterialRequestDialog";
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 
 export function EngineerFieldHub() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { isModuleEnabled } = useTenantConfig();
+  const procurementEnabled = isModuleEnabled("procurement");
+  const financeEnabled = isModuleEnabled("finance");
   const { data: user } = useGetCurrentUser();
   const { data: projects, isLoading: loadingProjects } = useListProjects();
   const { data: tasks, isLoading: loadingTasks } = useListTasks();
@@ -106,8 +112,8 @@ export function EngineerFieldHub() {
   const { data: attendance, refetch: refetchAttendance } = useQuery({
     queryKey: ["attendance_today"],
     queryFn: async () => {
-      const res = await fetch("/api/attendance/today");
-      return res.json();
+      const res = await fetch("/api/attendance/today", { credentials: "include" });
+      return parseJsonResponseSafely<any>(res);
     },
   });
 
@@ -116,8 +122,10 @@ export function EngineerFieldHub() {
     queryKey: ["dpr_today", activeProject?.id],
     queryFn: async () => {
       if (!activeProject?.id) return { exists: false, status: "not_started" };
-      const res = await fetch(`/api/dpr/today?projectId=${activeProject.id}`);
-      return res.json();
+      const res = await fetch(`/api/dpr/today?projectId=${activeProject.id}`, {
+        credentials: "include",
+      });
+      return parseJsonResponseSafely<any>(res);
     },
     enabled: !!activeProject?.id,
   });
@@ -152,13 +160,13 @@ export function EngineerFieldHub() {
       const res = await fetch("/api/attendance/quick-toggle", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           projectId: activeProject?.id,
           gpsCoordinates: gps,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to update attendance");
+      const data = await parseJsonResponseSafely<any>(res);
 
       await refetchAttendance();
       queryClient.invalidateQueries({ queryKey: ["attendance_today"] });
@@ -169,7 +177,7 @@ export function EngineerFieldHub() {
     } catch (err: any) {
       toast({
         title: "Attendance Error",
-        description: err.message,
+        description: formatFriendlyErrorMessage(err),
         variant: "destructive",
       });
     } finally {
@@ -515,13 +523,25 @@ export function EngineerFieldHub() {
         </div>
       </div>
 
-      {/* ── 3b. My Expense Requests Status Tracker ── */}
-      <MySiteExpenseRequestsCard
-        projectId={activeProject?.id}
-        compact
-        maxItems={4}
-        title="My Site Expense Requests"
-      />
+      {/* ── 3b. My Expense & Material Requests Status Trackers ── */}
+      {(financeEnabled || procurementEnabled) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {financeEnabled && (
+            <MySiteExpenseRequestsCard
+              projectId={activeProject?.id}
+              compact
+              maxItems={4}
+            />
+          )}
+          {procurementEnabled && (
+            <MyMaterialRequestsCard
+              projectId={activeProject?.id}
+              compact
+              maxItems={4}
+            />
+          )}
+        </div>
+      )}
 
       {/* ── 4. Today's Work Plan & Quantity Tracking ── */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

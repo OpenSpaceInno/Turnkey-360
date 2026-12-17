@@ -1,5 +1,8 @@
 import { useState, useEffect, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { parseJsonResponseSafely } from "@/lib/authFetch";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
+import { getCurrencySymbol } from "@/lib/currency";
 import {
   useCreateVendor,
   useCreatePurchaseOrder,
@@ -209,16 +212,30 @@ export function NewPurchaseOrderDialog({
   const [open, setOpen] = useState(false);
   const qc = useQueryClient();
   const create = useCreatePurchaseOrder();
+  const { terminology } = useTenantConfig();
   const { data: projects } = useListProjects();
   const { data: vendors } = useListVendors();
 
   const [form, setForm] = useState({
     projectId: "",
     vendorId: "",
+    budgetItemId: "",
     description: "",
     totalAmount: "",
     deliveryDate: "",
     status: "draft",
+  });
+
+  const selectedProjIdNum = Number(form.projectId) || 0;
+  const { data: costHeads = [] } = useQuery<Array<{ id: number; costCode: string; description: string }>>({
+    queryKey: ["project_cost_heads", selectedProjIdNum],
+    queryFn: async () => {
+      const res = await fetch(`/api/projects/${selectedProjIdNum}/cost-heads`, { credentials: "include" });
+      if (!res.ok) return [];
+      const data = await parseJsonResponseSafely(res);
+      return Array.isArray(data) ? data : [];
+    },
+    enabled: open && selectedProjIdNum > 0,
   });
 
   const submit = async () => {
@@ -227,6 +244,7 @@ export function NewPurchaseOrderDialog({
       data: {
         projectId: Number(form.projectId),
         vendorId: Number(form.vendorId),
+        budgetItemId: form.budgetItemId ? Number(form.budgetItemId) : undefined,
         description: form.description || null,
         totalAmount: Number(form.totalAmount),
         deliveryDate: form.deliveryDate || null,
@@ -237,13 +255,14 @@ export function NewPurchaseOrderDialog({
           | "in_transit"
           | "delivered"
           | "cancelled",
-      },
+      } as any,
     });
     await qc.invalidateQueries({ queryKey: getListPurchaseOrdersQueryKey() });
     setOpen(false);
     setForm({
       projectId: "",
       vendorId: "",
+      budgetItemId: "",
       description: "",
       totalAmount: "",
       deliveryDate: "",
@@ -296,7 +315,29 @@ export function NewPurchaseOrderDialog({
               </SelectContent>
             </Select>
           </Field>
-          <Field label="Total amount (INR) *">
+          {costHeads.length > 0 && (
+            <div className="sm:col-span-2">
+              <Field label={`${terminology.boqLabel || "BOQ"} / Cost Head (Optional)`}>
+                <Select
+                  value={form.budgetItemId || "auto"}
+                  onValueChange={(v) => setForm({ ...form, budgetItemId: v === "auto" ? "" : v })}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="General / Auto-Allocate" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">General / Auto-Allocate</SelectItem>
+                    {costHeads.map((c) => (
+                      <SelectItem key={c.id} value={String(c.id)}>
+                        {c.costCode} — {c.description}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+          )}
+          <Field label={`Total amount (${getCurrencySymbol()}) *`}>
             <Input
               type="number"
               value={form.totalAmount}

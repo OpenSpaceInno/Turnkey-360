@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
+import { getCurrencySymbol } from "@/lib/currency";
 import {
   useCreateExpense,
   useCreateInvoice,
@@ -172,11 +173,11 @@ export function NewExpenseDialog({ trigger }: { trigger: ReactNode }) {
                 onChange={(e) =>
                   setForm({ ...form, description: e.target.value })
                 }
-                placeholder="Cement and TMT bar delivery — Floor 4"
+                placeholder="Materials, equipment, or deliverable batch"
               />
             </Field>
           </div>
-          <Field label="Amount (INR) *">
+          <Field label={`Amount (${getCurrencySymbol()}) *`}>
             <Input
               type="number"
               value={form.amount}
@@ -321,7 +322,7 @@ export function NewInvoiceDialog({ trigger }: { trigger: ReactNode }) {
               />
             </Field>
           </div>
-          <Field label="Amount (INR) *">
+          <Field label={`Amount (${getCurrencySymbol()}) *`}>
             <Input
               type="number"
               value={form.amount}
@@ -492,7 +493,7 @@ export function NewVendorInvoiceDialog({ trigger }: { trigger: ReactNode }) {
               </SelectContent>
             </Select>
           </Field>
-          <Field label="Amount (INR) *">
+          <Field label={`Amount (${getCurrencySymbol()}) *`}>
             <Input
               type="number"
               value={form.amount}
@@ -687,7 +688,7 @@ export function NewFinancialInstrumentDialog({
               </Select>
             </Field>
           )}
-          <Field label="Amount (INR) *">
+          <Field label={`Amount (${getCurrencySymbol()}) *`}>
             <Input
               type="number"
               value={form.amount}

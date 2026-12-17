@@ -128,16 +128,25 @@ router.post("/auth/logout", async (_req, res): Promise<void> => {
 });
 
 router.post("/auth/switch-role", async (req, res): Promise<void> => {
-  const role = (req.body?.role ?? "").toString();
-  if (!role) {
-    res.status(400).json({ error: "role required" });
+  const role = (req.body?.role ?? "").toString().trim();
+  if (!role || !/^[a-z0-9_]{2,40}$/.test(role)) {
+    res.status(400).json({ error: "Valid role identifier required" });
     return;
   }
   const current = await resolveRequestUser(req);
-  const canSwitch =
-    current.roles.includes("admin") ||
-    current.activeRole === "admin" ||
-    current.roles.includes(role);
+  const isProd = process.env.NODE_ENV === "production";
+
+  if (role === "super_admin" && isProd && !(current.isSuperAdmin && current.roles.includes("super_admin"))) {
+    res.status(403).json({ error: "Cannot elevate into platform super_admin role" });
+    return;
+  }
+
+  const canSwitch = isProd
+    ? current.roles.includes(role)
+    : current.roles.includes(role) ||
+      current.roles.includes("admin") ||
+      current.activeRole === "admin";
+
   if (!canSwitch) {
     res.status(403).json({ error: `Role "${role}" is not assigned to your user account` });
     return;

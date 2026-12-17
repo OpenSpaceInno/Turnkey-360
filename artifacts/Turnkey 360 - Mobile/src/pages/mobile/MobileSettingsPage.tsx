@@ -10,12 +10,22 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { useOfflineSync } from "@/hooks/useOfflineSync";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { ROLE_CONFIG, hasUserPermission } from "@/lib/role-navigation";
 import {
   clearUserSessionStorage,
+  formatFriendlyErrorMessage,
   getConfiguredApiBaseUrl,
   parseJsonResponseSafely,
 } from "@/lib/authFetch";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   User,
   Lock,
@@ -28,6 +38,8 @@ import {
   WifiOff,
   Trash2,
   AlertCircle,
+  Plus,
+  Building2,
 } from "lucide-react";
 
 export default function MobileSettingsPage() {
@@ -41,8 +53,9 @@ export default function MobileSettingsPage() {
     shortLabel: "Staff",
     badgeClass: "bg-muted text-foreground",
   };
-  const isAdmin = activeRole === "admin" || hasUserPermission(user, "users:manage");
+  const isAdmin = String(activeRole) === "admin" || String(activeRole) === "super_admin" || hasUserPermission(user, "users:manage");
   const isNative = Capacitor.isNativePlatform();
+  const tenantConfig = useTenantConfig();
   const {
     isOnline,
     pendingDraftsCount,
@@ -53,7 +66,7 @@ export default function MobileSettingsPage() {
     isSyncing,
   } = useOfflineSync();
 
-  const { data: rawUsers } = useListUsers({
+  const { data: rawUsers, refetch: refetchUsers } = useListUsers({
     query: { enabled: isAdmin } as any,
   });
   const users = Array.isArray(rawUsers) ? rawUsers : [];
@@ -63,6 +76,68 @@ export default function MobileSettingsPage() {
   const [savingPassword, setSavingPassword] = useState(false);
   const [staffSearch, setStaffSearch] = useState("");
   const [showAllStaff, setShowAllStaff] = useState(false);
+  const [addStaffOpen, setAddStaffOpen] = useState(false);
+  const [newStaff, setNewStaff] = useState({ name: "", email: "", role: "engineer" });
+  const [savingStaff, setSavingStaff] = useState(false);
+
+  const handleAddStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newStaff.name.trim() || !newStaff.email.trim()) return;
+    setSavingStaff(true);
+    try {
+      const res = await fetch("/api/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          name: newStaff.name.trim(),
+          email: newStaff.email.trim(),
+          roles: [newStaff.role],
+          activeRole: newStaff.role,
+          status: "active",
+        }),
+      });
+      const created = await parseJsonResponseSafely<any>(res);
+      toast({
+        title: "Staff Added",
+        description: created?.temporaryPassword
+          ? `${newStaff.name} added. Temporary password: ${created.temporaryPassword}`
+          : `${newStaff.name} added cleanly.`,
+      });
+      setNewStaff({ name: "", email: "", role: "engineer" });
+      setAddStaffOpen(false);
+      await refetchUsers();
+    } catch (err: any) {
+      toast({
+        title: "Unable to add staff",
+        description: formatFriendlyErrorMessage(err, "Check details and try again."),
+        variant: "destructive",
+      });
+    } finally {
+      setSavingStaff(false);
+    }
+  };
+
+  const handleToggleUserStatus = async (u: any) => {
+    const nextStatus = u.status === "inactive" ? "active" : "inactive";
+    try {
+      const res = await fetch(`/api/users/${u.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      await parseJsonResponseSafely(res);
+      toast({ title: `${u.name} marked ${nextStatus}` });
+      await refetchUsers();
+    } catch (err: any) {
+      toast({
+        title: "Update failed",
+        description: formatFriendlyErrorMessage(err),
+        variant: "destructive",
+      });
+    }
+  };
 
   const filteredUsers = useMemo(() => {
     const q = staffSearch.trim().toLowerCase();
@@ -194,7 +269,7 @@ export default function MobileSettingsPage() {
         </CardContent>
       </Card>
 
-      {/* Admin: Staff Directory */}
+      {/* Admin: Staff Directory & Workspace Summary */}
       {isAdmin && (
         <Card className="rounded-2xl border-border/80">
           <CardContent className="p-4 space-y-3">
@@ -202,6 +277,19 @@ export default function MobileSettingsPage() {
               <h2 className="text-sm font-bold flex items-center gap-1.5">
                 <Users className="w-4 h-4 text-purple-600" /> Staff Accounts ({users.length})
               </h2>
+              <Button size="sm" variant="outline" className="h-7 rounded-lg text-[11px] gap-1" onClick={() => setAddStaffOpen(true)}>
+                <Plus className="w-3 h-3" /> Add Staff
+              </Button>
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-muted/40 border border-border/60 flex items-center justify-between text-[11px]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Building2 className="w-3.5 h-3.5 text-primary shrink-0" />
+                <span className="font-semibold truncate">{tenantConfig.name}</span>
+              </div>
+              <span className="font-mono text-muted-foreground shrink-0">
+                {tenantConfig.currency} · {tenantConfig.taxConfig.taxLabel}
+              </span>
             </div>
 
             <div className="relative">
@@ -217,15 +305,29 @@ export default function MobileSettingsPage() {
             <div className="divide-y divide-border/60">
               {(showAllStaff ? filteredUsers : filteredUsers.slice(0, 8)).map((u: any) => {
                 const rm = ROLE_CONFIG[u.activeRole] || { shortLabel: u.activeRole, badgeClass: "bg-muted" };
+                const isActive = u.status !== "inactive";
                 return (
                   <div key={u.id} className="py-2.5 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-foreground truncate">{u.name}</p>
                       <p className="text-[11px] text-muted-foreground truncate">{u.email}</p>
                     </div>
-                    <Badge variant="outline" className={`text-[10px] shrink-0 ${rm.badgeClass}`}>
-                      {rm.shortLabel}
-                    </Badge>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Badge variant="outline" className={`text-[10px] ${rm.badgeClass}`}>
+                        {rm.shortLabel}
+                      </Badge>
+                      {Number(u.id) !== Number(user?.id) && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-2 text-[10px]"
+                          onClick={() => void handleToggleUserStatus(u)}
+                        >
+                          {isActive ? "Active" : "Inactive"}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -245,6 +347,41 @@ export default function MobileSettingsPage() {
           </CardContent>
         </Card>
       )}
+
+      <Dialog open={addStaffOpen} onOpenChange={setAddStaffOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Add Team Member</DialogTitle>
+            <DialogDescription>Provision a staff login for your workspace.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleAddStaff} className="space-y-3">
+            <div className="space-y-1">
+              <Label className="text-xs">Full Name *</Label>
+              <Input value={newStaff.name} onChange={(e) => setNewStaff({ ...newStaff, name: e.target.value })} required />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Work Email *</Label>
+              <Input type="email" value={newStaff.email} onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })} required />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Primary Role</Label>
+              <select
+                value={newStaff.role}
+                onChange={(e) => setNewStaff({ ...newStaff, role: e.target.value })}
+                className="w-full h-9 rounded-md border border-input bg-background px-2 text-xs"
+              >
+                {Object.entries(ROLE_CONFIG).filter(([k]) => k !== "super_admin").map(([k, meta]) => (
+                  <option key={k} value={k}>{meta.label}</option>
+                ))}
+              </select>
+            </div>
+            <DialogFooter className="gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setAddStaffOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={savingStaff}>{savingStaff ? "Saving..." : "Create User"}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* Offline Sync & App Connection */}
       <Card className="rounded-2xl border-border/80">

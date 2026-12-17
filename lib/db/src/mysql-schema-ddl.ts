@@ -2245,10 +2245,19 @@ const COLUMN_TYPE_UPGRADES: Array<[string, string, string, (col: any) => boolean
 ];
 
 export async function ensureMysqlSchema(pool: Pool, dbName: string): Promise<void> {
+  const statements = MYSQL_TABLES_SQL
+    .split(/;\s*(?:\r?\n|$)/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const conn = await pool.getConnection();
   try {
-    await pool.query(MYSQL_TABLES_SQL);
+    for (const stmt of statements) {
+      await conn.query(stmt);
+    }
   } finally {
-    await pool.query("SET FOREIGN_KEY_CHECKS = 1").catch(() => {});
+    await conn.query("SET FOREIGN_KEY_CHECKS = 1").catch(() => {});
+    conn.release();
   }
 
   const [existingRows] = await pool.query<any[]>(

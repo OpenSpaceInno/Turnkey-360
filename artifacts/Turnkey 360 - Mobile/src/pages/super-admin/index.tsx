@@ -188,7 +188,7 @@ export default function SuperAdminDashboardPage() {
         description: `Updated ${editingRole.name} permissions for ${activeTenant.name}.`,
       });
     } catch (err: any) {
-      toast({ title: "Save failed", description: err.message, variant: "destructive" });
+      toast({ title: "Save failed", description: formatFriendlyErrorMessage(err), variant: "destructive" });
     } finally {
       setSavingRolePerms(false);
     }
@@ -208,7 +208,7 @@ export default function SuperAdminDashboardPage() {
       queryClient.invalidateQueries({ queryKey: ["workspace_config"] });
       toast({ title: successTitle, description: successDesc });
     } catch (err: any) {
-      toast({ title: "Update failed", description: err.message, variant: "destructive" });
+      toast({ title: "Update failed", description: formatFriendlyErrorMessage(err), variant: "destructive" });
     }
   };
 
@@ -318,7 +318,7 @@ export default function SuperAdminDashboardPage() {
         description: `${created.name} (${created.currency}) onboarded under ${created.domainKey}.`,
       });
     } catch (err: any) {
-      toast({ title: "Creation failed", description: err.message, variant: "destructive" });
+      toast({ title: "Creation failed", description: formatFriendlyErrorMessage(err), variant: "destructive" });
     } finally {
       setCreatingTenant(false);
     }
@@ -345,7 +345,7 @@ export default function SuperAdminDashboardPage() {
       toast({ title: "Tenant Workspace Loaded", description: "Navigation, currency, and domain labels updated." });
       setLocation("/");
     } catch (err: any) {
-      toast({ title: "Switch failed", description: err.message, variant: "destructive" });
+      toast({ title: "Switch failed", description: formatFriendlyErrorMessage(err), variant: "destructive" });
     }
   };
 
@@ -371,7 +371,7 @@ export default function SuperAdminDashboardPage() {
       await Promise.all([refetch(), refetchErp()]);
       toast({ title: "ERP Profile Added" });
     } catch (err: any) {
-      toast({ title: "Failed", description: err.message, variant: "destructive" });
+      toast({ title: "Failed", description: formatFriendlyErrorMessage(err), variant: "destructive" });
     } finally {
       setSavingErp(false);
     }

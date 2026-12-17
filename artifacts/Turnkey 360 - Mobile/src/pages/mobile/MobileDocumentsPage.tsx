@@ -26,7 +26,7 @@ const CATEGORIES = [
 ];
 
 export default function MobileDocumentsPage() {
-  const { data: documents, isLoading } = useListDocuments();
+  const { data: documents, isLoading, isError, refetch } = useListDocuments();
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
   const [previewDoc, setPreviewDoc] = useState<any | null>(null);
@@ -96,6 +96,11 @@ export default function MobileDocumentsPage() {
 
       {isLoading ? (
         <div className="p-10 text-center text-xs text-muted-foreground">Loading files...</div>
+      ) : isError ? (
+        <div className="p-6 text-center text-xs text-destructive bg-card rounded-2xl border border-destructive/30 space-y-2">
+          <p>Unable to load documents.</p>
+          <Button size="sm" variant="outline" onClick={() => void refetch()}>Retry</Button>
+        </div>
       ) : filtered.length === 0 ? (
         <div className="p-10 text-center text-xs text-muted-foreground bg-card rounded-2xl border border-border">
           No matching files found.

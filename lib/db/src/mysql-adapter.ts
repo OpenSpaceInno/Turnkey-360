@@ -29,7 +29,16 @@ export function parseMysqlConnectionConfig(mysqlUrl?: string): MysqlConnectionCo
   };
 }
 
+function getMysqlSslOptions(): Record<string, unknown> | undefined {
+  if (process.env.MYSQL_SSL !== "true") return undefined;
+  return {
+    rejectUnauthorized: process.env.MYSQL_SSL_REJECT_UNAUTHORIZED !== "false",
+  };
+}
+
 export async function waitForMysql(cfg: MysqlConnectionConfig, retries = 15, delayMs = 2000): Promise<void> {
+  const isProd = process.env.NODE_ENV === "production";
+  const ssl = getMysqlSslOptions();
   for (let i = 1; i <= retries; i++) {
     try {
       const conn = await mysql.createConnection({
@@ -37,18 +46,24 @@ export async function waitForMysql(cfg: MysqlConnectionConfig, retries = 15, del
         port: cfg.port,
         user: cfg.user,
         password: cfg.password,
+        ...(isProd ? { database: cfg.database } : {}),
+        ...(ssl ? { ssl } : {}),
         connectTimeout: 5000,
       });
-      await conn
-        .query(`CREATE DATABASE IF NOT EXISTS \`${cfg.database.replace(/`/g, "``")}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
-        .catch(async (dbErr: any) => {
-          // Managed MySQL instances often disallow CREATE DATABASE for app users when DB is pre-created
-          if (dbErr?.code === "ER_DBACCESS_DENIED_ERROR" || dbErr?.code === "ER_ACCESS_DENIED_ERROR") {
-            await conn.changeUser({ database: cfg.database });
-          } else {
-            throw dbErr;
-          }
-        });
+      if (!isProd) {
+        await conn
+          .query(`CREATE DATABASE IF NOT EXISTS \`${cfg.database.replace(/`/g, "``")}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+          .catch(async (dbErr: any) => {
+            // Managed MySQL instances often disallow CREATE DATABASE for app users when DB is pre-created
+            if (dbErr?.code === "ER_DBACCESS_DENIED_ERROR" || dbErr?.code === "ER_ACCESS_DENIED_ERROR") {
+              await conn.changeUser({ database: cfg.database });
+            } else {
+              throw dbErr;
+            }
+          });
+      } else {
+        await conn.query("SELECT 1");
+      }
       await conn.end();
       return;
     } catch (err: any) {
@@ -61,15 +76,19 @@ export async function waitForMysql(cfg: MysqlConnectionConfig, retries = 15, del
 
 export function createNativeMysqlPool(mysqlUrl?: string): { pool: Pool; config: MysqlConnectionConfig } {
   const cfg = parseMysqlConnectionConfig(mysqlUrl);
+  const parsedPoolSize = Number(process.env.MYSQL_POOL_SIZE || 10);
+  const connectionLimit = Number.isFinite(parsedPoolSize) && parsedPoolSize >= 2 ? parsedPoolSize : 10;
+  const ssl = getMysqlSslOptions();
+
   const pool = mysql.createPool({
     host: cfg.host,
     port: cfg.port,
     user: cfg.user,
     password: cfg.password,
     database: cfg.database,
+    ...(ssl ? { ssl } : {}),
     waitForConnections: true,
-    connectionLimit: 10,
-    multipleStatements: true,
+    connectionLimit,
     timezone: "Z",
     typeCast(field: any, next: any) {
       if (field.type === "TINY" && field.length === 1) {

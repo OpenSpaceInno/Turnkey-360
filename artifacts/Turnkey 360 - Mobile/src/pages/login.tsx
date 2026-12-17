@@ -42,16 +42,14 @@ export default function LoginPage() {
   useEffect(() => {
     if (!isNative) return;
     let active = true;
-    // Clear any stale saved URL from older sessions so auto-detect probes fresh LAN/USB endpoints
-    resetNativeApiBaseUrl();
-    ensureNativeApiBaseUrl(true)
+    ensureNativeApiBaseUrl(false)
       .then((verified) => {
         if (active && verified) {
           queryClient.invalidateQueries({ queryKey: ["workspace_config"] });
         }
       })
       .catch(() => {
-        // Retry automatically on Sign In click
+        // Retry automatically with auto-discovery on Sign In click if needed
       });
     return () => {
       active = false;

@@ -853,12 +853,22 @@ router.patch(
     type: "task_updated",
     projectId: t!.projectId,
     actorId: me.id,
-    targetRoles: t!.status === "completed" ? ["project_manager"] : [],
+    targetRoles: t!.status === "completed" || t!.status === "review" ? ["project_manager"] : [],
     targetUserIds: [t!.assignedToId !== existing.assignedToId ? t!.assignedToId : null],
     entityType: "task",
     entityId: t!.id,
-    title: t!.status === "completed" ? `Task Completed: ${t!.title}` : undefined,
-    message: t!.status === "completed" ? `${me.name} completed task "${t!.title}".` : undefined,
+    title:
+      t!.status === "completed"
+        ? `Task Completed: ${t!.title}`
+        : t!.status === "review"
+          ? `Task Ready for Review: ${t!.title}`
+          : undefined,
+    message:
+      t!.status === "completed"
+        ? `${me.name} completed task "${t!.title}".`
+        : t!.status === "review"
+          ? `${me.name} submitted "${t!.title}" (${t!.progress}%) for PM review.`
+          : undefined,
     link: `/tasks`,
     auditActivity: `Updated task '${t!.title}' -> ${t!.status} (${t!.progress}%)`,
     payload: { taskId: t!.id, status: t!.status, progress: t!.progress },
@@ -1045,6 +1055,26 @@ router.delete(
     payload: { id, deleted: true },
   });
   res.sendStatus(204);
+});
+
+router.get("/projects/:projectId/cost-heads", async (req, res): Promise<void> => {
+  const pid = parseInt(req.params.projectId as string, 10);
+  if (Number.isNaN(pid) || pid <= 0) {
+    res.status(400).json({ error: "Invalid projectId" });
+    return;
+  }
+  if (!(await ensureProjectAccess(req, res, pid, ["admin", "super_admin", "project_manager", "procurement_officer", "accountant"]))) {
+    return;
+  }
+  const rows = await db
+    .select({
+      id: budgetItemsTable.id,
+      costCode: budgetItemsTable.costCode,
+      description: budgetItemsTable.description,
+    })
+    .from(budgetItemsTable)
+    .where(eq(budgetItemsTable.projectId, pid));
+  res.json(rows);
 });
 
 router.get("/projects/:projectId/budget", async (req, res): Promise<void> => {

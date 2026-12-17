@@ -20,14 +20,14 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
 import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 interface ProjectLabourTabProps {
   projectId: number;
 }
 
-const TRADES = [
-  "All",
+const DEFAULT_TRADES = [
   "Mason",
   "Carpenter",
   "Electrician",
@@ -40,6 +40,10 @@ const TRADES = [
 
 export const ProjectLabourTab: React.FC<ProjectLabourTabProps> = ({ projectId }) => {
   const queryClient = useQueryClient();
+  const { presets, taxConfig } = useTenantConfig();
+  const isIndia = (taxConfig.countryCode || "IN").toUpperCase() === "IN";
+  const domainTrades = Array.isArray(presets?.trades) && presets.trades.length > 0 ? presets.trades : DEFAULT_TRADES;
+  const TRADES = ["All", ...domainTrades];
   const [activeSubTab, setActiveSubTab] = useState<"muster" | "directory" | "monthly">("muster");
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().slice(0, 10));
   const [selectedTrade, setSelectedTrade] = useState<string>("All");
@@ -49,10 +53,10 @@ export const ProjectLabourTab: React.FC<ProjectLabourTabProps> = ({ projectId })
   // Form state for new worker registration
   const [newWorker, setNewWorker] = useState({
     name: "",
-    trade: "Mason",
+    trade: domainTrades[0] || "Specialist",
     agencyName: "",
     phone: "",
-    idProofType: "Aadhaar",
+    idProofType: isIndia ? "Aadhaar" : "National ID",
     idProofNumber: "",
     esicNumber: "",
     pfNumber: "",

@@ -48,7 +48,7 @@ function getNotifLink(notif: any): string {
 export default function MobileNotificationsPage() {
   const [, navigate] = useLocation();
   const { data: user } = useGetCurrentUser();
-  const { data: notifications, isLoading, refetch } = useListNotifications();
+  const { data: notifications, isLoading, isError, refetch } = useListNotifications();
   const role = (user?.activeRole as string) || "viewer";
   const permissions = getEffectivePermissions(user);
   const enabledModules = (user as any)?.enabledModules;
@@ -119,6 +119,11 @@ export default function MobileNotificationsPage() {
 
       {isLoading ? (
         <div className="p-10 text-center text-xs text-muted-foreground">Loading notifications...</div>
+      ) : isError ? (
+        <div className="p-6 text-center text-xs text-destructive bg-card rounded-2xl border border-destructive/30 space-y-2">
+          <p>Unable to load notifications.</p>
+          <Button size="sm" variant="outline" onClick={() => void refetch()}>Retry</Button>
+        </div>
       ) : filtered.length === 0 ? (
         <div className="p-10 text-center text-xs text-muted-foreground bg-card rounded-2xl border border-border space-y-2">
           <Bell className="w-7 h-7 mx-auto text-muted-foreground/50" />

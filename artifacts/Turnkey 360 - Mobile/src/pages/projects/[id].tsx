@@ -39,6 +39,7 @@ import {
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
 import { canViewCommercials, getAllowedProjectTabsForRole } from "@/lib/role-navigation";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
+import { PromptInputDialog } from "@/components/common/PromptInputDialog";
 import type {
   Project, Task, BudgetItem, RaBill, Stakeholder, PunchListItem,
   TaskInput, BudgetItemInput, StakeholderInput, DocumentInput,
@@ -1500,7 +1501,13 @@ export default function ProjectDetail() {
   const { data: user } = useGetCurrentUser();
   const role = user?.activeRole || "viewer";
   const canSeeBudget = canViewCommercials(role);
-  const { isModuleEnabled } = useTenantConfig();
+  const { isModuleEnabled, terminology, fieldOps } = useTenantConfig();
+  const dprLabel = terminology.dprLabel || "Daily Report";
+  const defectLabel = terminology.defectLabel || "Snag";
+  const workforceLabel = terminology.workforceLabel || "Workforce";
+  const clientLabel = terminology.clientLabel || "Client";
+  const [revisionDprTarget, setRevisionDprTarget] = useState<any | null>(null);
+  const [submittingRevision, setSubmittingRevision] = useState(false);
 
   const { data: project, isLoading, isError, error: projectError, refetch: refetchProject } = useGetProject(projectId, {
     query: { enabled: !!projectId, queryKey: getGetProjectQueryKey(projectId) },
@@ -1563,14 +1570,14 @@ export default function ProjectDetail() {
     { value: "overview", label: "Overview", icon: ClipboardList },
     { value: "tasks", label: `Tasks (${projectTasks.length})`, icon: CheckCircle2, roleKey: "tasks", moduleKey: "tasks" },
     { value: "gantt-cpm", label: "CPM Schedule", icon: Calendar, roleKey: "tasks", moduleKey: "tasks" },
-    { value: "dpr", label: `Site DPR (${projectDprs.length})`, icon: HardHat, roleKey: "dpr", moduleKey: "dpr" },
-    { value: "punchlist", label: `Punch List${openPunch > 0 ? ` (${openPunch})` : ""}`, icon: AlertCircle, roleKey: "punchlist", moduleKey: "quality" },
+    { value: "dpr", label: `${dprLabel} (${projectDprs.length})`, icon: HardHat, roleKey: "dpr", moduleKey: "dpr" },
+    { value: "punchlist", label: `${defectLabel}s${openPunch > 0 ? ` (${openPunch})` : ""}`, icon: AlertCircle, roleKey: "punchlist", moduleKey: "quality" },
     { value: "quality", label: "Quality (ITP)", icon: ShieldCheck, roleKey: "quality", moduleKey: "quality" },
-    { value: "labour", label: "Workforce", icon: Users, roleKey: "labour", moduleKey: "workforce" },
-    { value: "equipment", label: "Plant & Machinery", icon: Truck, roleKey: "equipment", moduleKey: "equipment" },
-    { value: "intelligence", label: "AI Intelligence", icon: Sparkles, roles: ["admin", "super_admin", "project_manager", "engineer", "qa_engineer"] },
-    { value: "bim-viewer", label: "BIM Space", icon: Box, roleKey: "documents", moduleKey: "documents" },
-    { value: "client-portal", label: "Client Portal", icon: Award, roleKey: "client-portal" },
+    { value: "labour", label: workforceLabel, icon: Users, roleKey: "labour", moduleKey: "workforce" },
+    { value: "equipment", label: "Equipment & Assets", icon: Truck, roleKey: "equipment", moduleKey: "equipment" },
+    { value: "intelligence", label: "AI Intelligence", icon: Sparkles, roles: ["admin", "super_admin", "project_manager", "engineer", "qa_engineer", "sales_manager", "accountant"], moduleKey: "projects" },
+    { value: "bim-viewer", label: "Space / Layout", icon: Box, roleKey: "documents", moduleKey: "documents" },
+    { value: "client-portal", label: `${clientLabel} Portal`, icon: Award, roleKey: "client-portal", moduleKey: "documents" },
     ...(canSeeBudget
       ? [
         { value: "commercial-billing", label: "Commercial Billing", icon: FileSpreadsheet, roleKey: "budget", moduleKey: "finance" },
@@ -1579,7 +1586,7 @@ export default function ProjectDetail() {
         { value: "variations", label: "Variations", icon: Scale, roleKey: "variations", moduleKey: "finance" },
       ]
       : []),
-    { value: "stakeholders", label: `Stakeholders (${projectStakeholders.length})`, icon: Users, roles: ["admin", "super_admin", "project_manager", "engineer", "accountant", "procurement_officer", "sales_manager"] },
+    { value: "stakeholders", label: `Stakeholders (${projectStakeholders.length})`, icon: Users, roles: ["admin", "super_admin", "project_manager", "engineer", "accountant", "procurement_officer", "sales_manager"], moduleKey: "projects" },
     { value: "documents", label: `Documents (${projectDocs.length})`, icon: FileText, roleKey: "documents", moduleKey: "documents" },
   ].filter((t: any) => {
     if (t.moduleKey && !isModuleEnabled(t.moduleKey)) return false;
@@ -2474,7 +2481,47 @@ export default function ProjectDetail() {
                       } catch { }
                     }
 
+                    const statusMatch = (dpr.subject || "").match(/\[STATUS:\s*([^\]]+)\]/i);
+                    const dprStatus = String(meta?.status || statusMatch?.[1] || "submitted").toLowerCase().trim();
+                    const cleanSubject = (dpr.subject || "").replace(/\s*\[STATUS:[^\]]+\]/i, "").trim();
                     const cleanContent = (dpr.content ?? "").replace(/\[DPR_META\][\s\S]*?\[\/DPR_META\]\n*/, "");
+                    const canVerifyDpr = ["admin", "super_admin", "project_manager"].includes(role);
+                    const isPendingDpr = dprStatus === "submitted" || dprStatus === "revision_requested";
+
+                    const handleProjectDprAction = async (action: "approve" | "revision", customNotes?: string) => {
+                      if (action === "revision" && customNotes === undefined) {
+                        setRevisionDprTarget(dpr);
+                        return;
+                      }
+                      const notes = customNotes || "Please verify and resubmit report details.";
+                      try {
+                        const res = await fetch(`/api/dpr/${dpr.id}/${action === "approve" ? "approve" : "request-revision"}`, {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          credentials: "include",
+                          body: action === "revision" ? JSON.stringify({ notes }) : JSON.stringify({}),
+                        });
+                        await parseJsonResponseSafely(res);
+                        await Promise.all([
+                          qc.invalidateQueries({ queryKey: getListCommunicationsQueryKey({ projectId }) }),
+                          qc.invalidateQueries({ queryKey: getGetProjectQueryKey(projectId) }),
+                          qc.invalidateQueries({ queryKey: ["approvals_summary"] }),
+                          qc.invalidateQueries({ queryKey: ["dpr_list"] }),
+                        ]);
+                        toast({
+                          title: action === "approve" ? "DPR Approved" : "Revision Requested",
+                          description: action === "approve"
+                            ? "Daily progress report approved and project progress refreshed."
+                            : "Site team has been notified to revise this DPR.",
+                        });
+                      } catch (err: any) {
+                        toast({
+                          title: "Action failed",
+                          description: formatFriendlyErrorMessage(err, "Unable to update DPR status."),
+                          variant: "destructive",
+                        });
+                      }
+                    };
 
                     return (
                       <Card key={dpr.id} className="hover:border-primary/40 transition-colors">
@@ -2485,21 +2532,62 @@ export default function ProjectDetail() {
                                 <HardHat className="w-4 h-4" />
                               </span>
                               <div>
-                                <CardTitle className="text-sm font-semibold">{dpr.subject}</CardTitle>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <CardTitle className="text-sm font-semibold">{cleanSubject || dpr.subject}</CardTitle>
+                                  <Badge
+                                    variant="outline"
+                                    className={cn(
+                                      "text-[10px] capitalize",
+                                      dprStatus === "approved"
+                                        ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                                        : dprStatus === "revision_requested"
+                                          ? "bg-amber-50 text-amber-700 border-amber-300"
+                                          : "bg-blue-50 text-blue-700 border-blue-300"
+                                    )}
+                                  >
+                                    {dprStatus.replace(/_/g, " ")}
+                                  </Badge>
+                                </div>
                                 <p className="text-xs text-muted-foreground">
                                   Logged by {dpr.participants || "Site Engineer"} · {format(new Date(dpr.communicationDate), "EEEE, MMMM d, yyyy")}
+                                  {dprStatus === "approved" && meta?.approvedBy ? ` · Approved by ${meta.approvedBy}` : ""}
                                 </p>
                               </div>
                             </div>
-                            {meta?.weather && (
-                              <Badge variant="outline" className="text-xs gap-1 bg-muted/40">
-                                {meta.weather.includes("Rain") ? <CloudRain className="w-3 h-3 text-sky-500" /> : <Sun className="w-3 h-3 text-amber-500" />}
-                                {meta.weather}
-                              </Badge>
-                            )}
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {meta?.weather && (
+                                <Badge variant="outline" className="text-xs gap-1 bg-muted/40">
+                                  {meta.weather.includes("Rain") ? <CloudRain className="w-3 h-3 text-sky-500" /> : <Sun className="w-3 h-3 text-amber-500" />}
+                                  {meta.weather}
+                                </Badge>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2.5 text-xs gap-1"
+                                onClick={() => {
+                                  void downloadAuthenticated(`/api/reports/dpr/${dpr.id}/pdf`, { openInTab: true }).catch((e) => {
+                                    toast({
+                                      variant: "destructive",
+                                      title: "PDF Download Failed",
+                                      description: formatFriendlyErrorMessage(e, "Could not export DPR PDF."),
+                                    });
+                                  });
+                                }}
+                              >
+                                <Download className="w-3 h-3" /> PDF
+                              </Button>
+                            </div>
                           </div>
                         </CardHeader>
                         <CardContent className="p-4 pt-1 space-y-3 text-xs">
+                          {dprStatus === "revision_requested" && meta?.revisionNotes && (
+                            <div className="p-2.5 rounded-md border border-amber-300 bg-amber-50/70 text-amber-900 text-xs">
+                              <span className="font-bold">Revision Requested: </span>
+                              {meta.revisionNotes}
+                            </div>
+                          )}
+
                           {meta?.workforce && (
                             <div className="flex flex-wrap gap-1.5 pt-1">
                               {meta.workforce.masons > 0 && <Badge variant="secondary" className="text-[11px]">🧱 {meta.workforce.masons} Masons</Badge>}
@@ -2514,6 +2602,26 @@ export default function ProjectDetail() {
                           <div className="p-3 bg-muted/20 rounded-md border">
                             <RichTextViewer content={cleanContent || dpr.content} />
                           </div>
+
+                          {canVerifyDpr && isPendingDpr && (
+                            <div className="flex items-center justify-end gap-2 pt-1">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8 text-xs text-amber-700 border-amber-300 hover:bg-amber-50"
+                                onClick={() => void handleProjectDprAction("revision")}
+                              >
+                                Request Revision
+                              </Button>
+                              <Button
+                                size="sm"
+                                className="h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                                onClick={() => void handleProjectDprAction("approve")}
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve DPR
+                              </Button>
+                            </div>
+                          )}
                         </CardContent>
                       </Card>
                     );
@@ -2552,7 +2660,7 @@ export default function ProjectDetail() {
                       <div className="space-y-4 py-2">
                         <div className="space-y-1.5">
                           <Label className="text-xs uppercase tracking-wide text-muted-foreground">Title *</Label>
-                          <Input value={punchForm.title} onChange={e => setPunchForm({ ...punchForm, title: e.target.value })} placeholder="Crack in column C4 plaster" />
+                          <Input value={punchForm.title} onChange={e => setPunchForm({ ...punchForm, title: e.target.value })} placeholder={fieldOps.defectPlaceholder || `Describe ${defectLabel.toLowerCase()}...`} />
                         </div>
                         <div className="grid grid-cols-2 gap-4">
                           <div className="space-y-1.5">
@@ -2940,16 +3048,22 @@ export default function ProjectDetail() {
                               <FileText className="h-4 w-4 text-primary shrink-0" />
                               <div className="min-w-0">
                                 {doc.fileUrl ? (
-                                  <a
-                                    href={doc.fileUrl}
-                                    download={doc.fileName}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="font-medium text-primary hover:underline truncate block max-w-sm"
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void downloadAuthenticated(doc.fileUrl!, { filename: doc.fileName || undefined, openInTab: true }).catch((err) =>
+                                        toast({
+                                          title: "Download Failed",
+                                          description: formatFriendlyErrorMessage(err),
+                                          variant: "destructive",
+                                        })
+                                      )
+                                    }
+                                    className="font-medium text-primary hover:underline truncate block max-w-sm text-left"
                                     title="Click to view or download file"
                                   >
                                     {doc.fileName}
-                                  </a>
+                                  </button>
                                 ) : (
                                   <div className="font-medium text-foreground truncate max-w-sm">{doc.fileName}</div>
                                 )}
@@ -2977,11 +3091,17 @@ export default function ProjectDetail() {
                                 variant="outline"
                                 size="sm"
                                 className="h-8 gap-1.5 text-xs text-primary border-primary/20 hover:bg-primary/5"
-                                asChild
+                                onClick={() =>
+                                  void downloadAuthenticated(doc.fileUrl!, { filename: doc.fileName || undefined, openInTab: true }).catch((err) =>
+                                    toast({
+                                      title: "Download Failed",
+                                      description: formatFriendlyErrorMessage(err),
+                                      variant: "destructive",
+                                    })
+                                  )
+                                }
                               >
-                                <a href={doc.fileUrl} download={doc.fileName} target="_blank" rel="noreferrer">
-                                  <Download className="w-3.5 h-3.5" /> Download
-                                </a>
+                                <Download className="w-3.5 h-3.5" /> Download
                               </Button>
                             ) : (
                               <span className="text-xs text-muted-foreground italic">No file attached</span>
@@ -3054,6 +3174,52 @@ export default function ProjectDetail() {
           </Tabs>
         </div>
       </div>
+
+      <PromptInputDialog
+        open={Boolean(revisionDprTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRevisionDprTarget(null);
+        }}
+        title="Request Report Revision"
+        description={revisionDprTarget?.subject?.replace(/\s*\[STATUS:[^\]]+\]/i, "")}
+        label="Revision instructions for site / delivery team"
+        defaultValue="Please verify quantities and update report notes."
+        confirmLabel="Send for Revision"
+        busy={submittingRevision}
+        onConfirm={async (val) => {
+          if (!revisionDprTarget) return;
+          const targetId = revisionDprTarget.id;
+          setSubmittingRevision(true);
+          try {
+            const res = await fetch(`/api/dpr/${targetId}/request-revision`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              body: JSON.stringify({ notes: val || "Please verify and resubmit report details." }),
+            });
+            await parseJsonResponseSafely(res);
+            await Promise.all([
+              qc.invalidateQueries({ queryKey: getListCommunicationsQueryKey({ projectId }) }),
+              qc.invalidateQueries({ queryKey: getGetProjectQueryKey(projectId) }),
+              qc.invalidateQueries({ queryKey: ["approvals_summary"] }),
+              qc.invalidateQueries({ queryKey: ["dpr_list"] }),
+            ]);
+            setRevisionDprTarget(null);
+            toast({
+              title: "Revision Requested",
+              description: "Team notified to revise this report.",
+            });
+          } catch (err: any) {
+            toast({
+              title: "Action failed",
+              description: formatFriendlyErrorMessage(err, "Unable to request revision."),
+              variant: "destructive",
+            });
+          } finally {
+            setSubmittingRevision(false);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -203,6 +203,10 @@ const MODULE_ALIASES: Record<string, string> = {
   audit_trail: "audit",
   erp_sync: "erp",
   workshop: "workshop_production",
+  hr: "workforce",
+  inventory: "procurement",
+  commercial_billing: "finance",
+  client_portal: "documents",
 };
 
 export function useTenantConfig(): TenantConfig {
