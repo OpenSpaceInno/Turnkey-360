@@ -22,7 +22,10 @@ This project includes a complete 4-service Docker configuration: **Frontend**, *
 1. In Coolify, create a **Docker Compose** resource pointing to this repository.
 2. Assign your HTTPS domain (e.g. `https://kanak.yourdomain.com`) to the **`frontend`** service (port `80`).
 3. *(Optional)* Assign a subdomain (e.g. `https://pma.yourdomain.com`) to the **`phpmyadmin`** service (port `80`).
-4. Set `CORS_ORIGIN` in Coolify Environment Variables if calling the API directly from an external origin (or leave `*`).
+4. Set required **Environment Variables** in Coolify:
+   - `JWT_SECRET`: strong random secret with **>= 32 characters** (e.g. `openssl rand -hex 32`)
+   - `CORS_ORIGIN`: your frontend HTTPS URL (e.g. `https://kanak.yourdomain.com`)
+   - `SEED_ON_BOOT`: set to `true` on initial deployment if you want sample/default admin data seeded automatically, then `false` afterward
 5. Click **Deploy**.
 
 ---

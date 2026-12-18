@@ -37,39 +37,65 @@ function getMysqlSslOptions(): Record<string, unknown> | undefined {
 }
 
 export async function waitForMysql(cfg: MysqlConnectionConfig, retries = 15, delayMs = 2000): Promise<void> {
-  const isProd = process.env.NODE_ENV === "production";
   const ssl = getMysqlSslOptions();
+  const escapedDb = cfg.database.replace(/`/g, "``");
+
   for (let i = 1; i <= retries; i++) {
+    let conn: mysql.Connection | null = null;
     try {
-      const conn = await mysql.createConnection({
-        host: cfg.host,
-        port: cfg.port,
-        user: cfg.user,
-        password: cfg.password,
-        ...(isProd ? { database: cfg.database } : {}),
-        ...(ssl ? { ssl } : {}),
-        connectTimeout: 5000,
-      });
-      if (!isProd) {
-        await conn
-          .query(`CREATE DATABASE IF NOT EXISTS \`${cfg.database.replace(/`/g, "``")}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
-          .catch(async (dbErr: any) => {
-            // Managed MySQL instances often disallow CREATE DATABASE for app users when DB is pre-created
-            if (dbErr?.code === "ER_DBACCESS_DENIED_ERROR" || dbErr?.code === "ER_ACCESS_DENIED_ERROR") {
-              await conn.changeUser({ database: cfg.database });
-            } else {
-              throw dbErr;
-            }
+      try {
+        conn = await mysql.createConnection({
+          host: cfg.host,
+          port: cfg.port,
+          user: cfg.user,
+          password: cfg.password,
+          ...(ssl ? { ssl } : {}),
+          connectTimeout: 5000,
+        });
+      } catch (connectErr: any) {
+        // Some managed MySQL proxies require the target database name during initial handshake
+        if (connectErr?.code === "ER_ACCESS_DENIED_ERROR" || connectErr?.code === "ER_DBACCESS_DENIED_ERROR") {
+          conn = await mysql.createConnection({
+            host: cfg.host,
+            port: cfg.port,
+            user: cfg.user,
+            password: cfg.password,
+            database: cfg.database,
+            ...(ssl ? { ssl } : {}),
+            connectTimeout: 5000,
           });
-      } else {
-        await conn.query("SELECT 1");
+          await conn.query("SELECT 1");
+          return;
+        }
+        throw connectErr;
       }
-      await conn.end();
+
+      await conn
+        .query(`CREATE DATABASE IF NOT EXISTS \`${escapedDb}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+        .catch(async (dbErr: any) => {
+          // Managed or least-privilege MySQL instances often disallow CREATE DATABASE when DB is pre-created
+          if (dbErr?.code === "ER_DBACCESS_DENIED_ERROR" || dbErr?.code === "ER_ACCESS_DENIED_ERROR") {
+            await conn!.changeUser({ database: cfg.database });
+            await conn!.query("SELECT 1");
+          } else {
+            throw dbErr;
+          }
+        });
       return;
     } catch (err: any) {
-      if (i === retries) throw err;
-      console.log(`Waiting for MySQL (${i}/${retries}) at ${cfg.host}:${cfg.port}: ${err?.message || err}`);
+      const msg = err?.message || String(err);
+      if (i === retries) {
+        console.error(
+          `[DB] Failed to connect to MySQL at ${cfg.host}:${cfg.port}/${cfg.database} (user: ${cfg.user}) after ${retries} attempts: ${msg}`,
+        );
+        throw err;
+      }
+      console.log(`Waiting for MySQL (${i}/${retries}) at ${cfg.host}:${cfg.port}/${cfg.database}: ${msg}`);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
+    } finally {
+      if (conn) {
+        await conn.end().catch(() => {});
+      }
     }
   }
 }

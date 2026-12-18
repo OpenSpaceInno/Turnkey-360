@@ -3,3 +3,9 @@ FROM mysql:8.0
 # Pre-load Turnkey 360 67-table MySQL schema into image
 # Avoids host bind-mount path issues on Coolify and cloud orchestrators
 COPY lib/db/mysql-schema.sql /docker-entrypoint-initdb.d/01-init.sql
+COPY lib/db/mysql-entrypoint.sh /usr/local/bin/mysql-entrypoint.sh
+
+RUN sed -i 's/\r$//' /usr/local/bin/mysql-entrypoint.sh && chmod +x /usr/local/bin/mysql-entrypoint.sh
+
+ENTRYPOINT ["/usr/local/bin/mysql-entrypoint.sh"]
+CMD ["mysqld"]

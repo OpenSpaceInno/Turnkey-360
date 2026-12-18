@@ -7,8 +7,8 @@ services:
       context: .
       dockerfile: artifacts/Turnkey 360 - Mobile/Dockerfile
     restart: unless-stopped
-    ports:
-      - "${FRONTEND_PORT:-80}:80"
+    expose:
+      - "80"
     depends_on:
       backend:
         condition: service_healthy
@@ -33,7 +33,13 @@ services:
       CORS_ORIGIN: "${CORS_ORIGIN:-}"
       SEED_ON_BOOT: "${SEED_ON_BOOT:-false}"
       UPLOADS_DIR: /app/uploads
-      MYSQL_URL: "${MYSQL_URL:-mysql://kanak:root@db:3306/turnkey_360_db}"
+      MYSQL_URL: "${MYSQL_URL:-}"
+      MYSQL_HOST: "${MYSQL_HOST:-db}"
+      MYSQL_PORT: "${MYSQL_PORT:-3306}"
+      MYSQL_USER: "${MYSQL_USER:-kanak}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:-root}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-turnkey_360_db}"
+      MYSQL_POOL_SIZE: "${MYSQL_POOL_SIZE:-15}"
       MYSQL_SSL: "${MYSQL_SSL:-false}"
     volumes:
       - uploads_data:/app/uploads
@@ -42,7 +48,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 15
-      start_period: 15s
+      start_period: 45s
     depends_on:
       db:
         condition: service_healthy
@@ -50,7 +56,7 @@ services:
       - kanak_network
 
   # =========================================================================
-  # MySQL Database (34 Turnkey Tables)
+  # MySQL Database (67 Turnkey Tables)
   # =========================================================================
   db:
     build:
@@ -67,11 +73,15 @@ services:
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-root}"]
-      interval: 10s
+      test:
+        [
+          "CMD-SHELL",
+          "MYSQL_PWD=\"$${MYSQL_ROOT_PASSWORD:-root}\" mysqladmin ping -h 127.0.0.1 -u root --silent && MYSQL_PWD=\"$${MYSQL_ROOT_PASSWORD:-root}\" mysql -h 127.0.0.1 -u root -e \"USE \\`$${MYSQL_DATABASE:-turnkey_360_db}\\`;\" >/dev/null 2>&1",
+        ]
+      interval: 5s
       timeout: 5s
-      retries: 5
-      start_period: 20s
+      retries: 12
+      start_period: 25s
     networks:
       - kanak_network
 
@@ -89,8 +99,8 @@ services:
       PMA_PASSWORD: "${MYSQL_ROOT_PASSWORD:-root}"
       PMA_ABSOLUTE_URI: "${PMA_ABSOLUTE_URI:-}"
       UPLOAD_LIMIT: 64M
-    ports:
-      - "8081:80"
+    expose:
+      - "80"
     depends_on:
       db:
         condition: service_healthy

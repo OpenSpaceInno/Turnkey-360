@@ -10,9 +10,10 @@ if (
     rawJwtSecret.includes("replace-with-a") ||
     rawJwtSecret.length < 32)
 ) {
-  throw new Error(
-    "[SECURITY] JWT_SECRET must be set to a strong non-placeholder secret (minimum 32 characters) in production.",
-  );
+  const errMsg =
+    "[SECURITY] JWT_SECRET must be set to a strong non-placeholder secret (minimum 32 characters) in production.";
+  console.error(errMsg, `(received length: ${rawJwtSecret.length})`);
+  throw new Error(errMsg);
 }
 
 const JWT_SECRET = rawJwtSecret || DEV_FALLBACK_SECRET;
