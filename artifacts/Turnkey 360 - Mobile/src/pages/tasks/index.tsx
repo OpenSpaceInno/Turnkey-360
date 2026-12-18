@@ -58,6 +58,7 @@ import {
   min as minDate,
 } from "date-fns";
 import { NewTaskDialog } from "@/components/dialogs/create-dialogs";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
 
 type ViewMode = "board" | "list" | "gantt";
 
@@ -67,7 +68,8 @@ const STATUS_META: Record<
 > = {
   todo: { label: "Todo", dot: "bg-muted-foreground", bar: "bg-muted-foreground/60", badge: "outline" },
   in_progress: { label: "In Progress", dot: "bg-amber-500", bar: "bg-amber-500", badge: "secondary" },
-  in_review: { label: "In Review", dot: "bg-sky-500", bar: "bg-sky-500", badge: "secondary" },
+  review: { label: "Ready for Review", dot: "bg-sky-500", bar: "bg-sky-500", badge: "secondary" },
+  in_review: { label: "Ready for Review", dot: "bg-sky-500", bar: "bg-sky-500", badge: "secondary" },
   completed: { label: "Completed", dot: "bg-emerald-600", bar: "bg-emerald-600", badge: "default" },
 };
 
@@ -81,11 +83,7 @@ export default function Tasks() {
   const { data: user } = useGetCurrentUser();
   const { data: tasks, isLoading } = useListTasks();
   const { data: projects } = useListProjects();
-  const assignedProjects = useMemo(() => {
-    if (!projects) return [];
-    if (user?.activeRole === "admin") return projects;
-    return projects.filter((p: any) => Boolean(p.isAssigned));
-  }, [projects, user?.activeRole]);
+  const assignedProjects = useMemo(() => projects ?? [], [projects]);
   const { data: users, refetch: refetchUsers } = useListUsers({
     query: {
       queryKey: getListUsersQueryKey(),
@@ -124,12 +122,15 @@ export default function Tasks() {
   const filteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (tasks ?? []).filter(t => {
-      if (user?.activeRole !== "admin" && !assignedProjectIds.has(t.projectId)) return false;
+      const normalizedStatus = t.status === "in_review" ? "review" : t.status;
+      if (assignedProjectIds.size > 0 && !assignedProjectIds.has(t.projectId) && !["admin", "super_admin", "accountant", "sales_manager"].includes(user?.activeRole || "")) {
+        return false;
+      }
       if (q && !(t.title.toLowerCase().includes(q) || (t.description ?? "").toLowerCase().includes(q))) {
         return false;
       }
       if (projectFilter !== "all" && String(t.projectId) !== projectFilter) return false;
-      if (statusFilter !== "all" && t.status !== statusFilter) return false;
+      if (statusFilter !== "all" && normalizedStatus !== statusFilter) return false;
       if (myTasksOnly && t.assignedToId !== user?.id) return false;
       if (assigneeFilter !== "all") {
         if (assigneeFilter === "unassigned") {
@@ -142,7 +143,7 @@ export default function Tasks() {
     });
   }, [tasks, search, projectFilter, statusFilter, assigneeFilter, myTasksOnly, user?.activeRole, user?.id, assignedProjectIds]);
 
-  const statuses = ["todo", "in_progress", "in_review", "completed"] as const;
+  const statuses = ["todo", "in_progress", "review", "completed"] as const;
 
   if (isLoading) {
     return <div className="p-6">Loading tasks...</div>;
@@ -309,7 +310,9 @@ function BoardView({
   return (
     <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-start">
       {statuses.map(status => {
-        const statusTasks = tasks.filter(t => t.status === status);
+        const statusTasks = tasks.filter(
+          t => t.status === status || (status === "review" && t.status === "in_review")
+        );
         const meta = STATUS_META[status];
         return (
           <div key={status} className="flex flex-col gap-3 bg-muted/30 p-3 rounded-lg border">
@@ -725,7 +728,7 @@ function EditTaskDialog({
         description: task.description ?? "",
         projectId: task.projectId,
         assignedToId: task.assignedToId ? String(task.assignedToId) : "none",
-        status: task.status,
+        status: task.status === "in_review" ? "review" : task.status,
         priority: task.priority,
         progress: task.progress ?? 0,
         startDate: task.startDate ? task.startDate.slice(0, 10) : "",
@@ -737,9 +740,7 @@ function EditTaskDialog({
   const updateMutation = useUpdateTask({
     mutation: {
       onSuccess: () => {
-        qc.invalidateQueries({ queryKey: getListTasksQueryKey() });
-        qc.invalidateQueries({ queryKey: getListProjectsQueryKey() });
-        qc.invalidateQueries({ queryKey: getGetDashboardSummaryQueryKey() });
+        void invalidateWorkflowQueries(qc, form.projectId || task?.projectId);
         toast({ title: "Task updated successfully" });
         onOpenChange(false);
       },
@@ -750,9 +751,7 @@ function EditTaskDialog({
   const deleteMutation = useDeleteTask({
     mutation: {
       onSuccess: () => {
-        qc.invalidateQueries({ queryKey: getListTasksQueryKey() });
-        qc.invalidateQueries({ queryKey: getListProjectsQueryKey() });
-        qc.invalidateQueries({ queryKey: getGetDashboardSummaryQueryKey() });
+        void invalidateWorkflowQueries(qc, form.projectId || task?.projectId);
         toast({ title: "Task deleted" });
         onOpenChange(false);
       },
@@ -829,7 +828,7 @@ function EditTaskDialog({
                 <SelectContent>
                   <SelectItem value="todo">Todo</SelectItem>
                   <SelectItem value="in_progress">In Progress</SelectItem>
-                  <SelectItem value="in_review">In Review</SelectItem>
+                  <SelectItem value="review">Ready for Review</SelectItem>
                   <SelectItem value="completed">Completed</SelectItem>
                 </SelectContent>
               </Select>

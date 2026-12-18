@@ -11,8 +11,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Plus, Mail, MessageSquare, Phone, Users, Search, Filter } from "lucide-react";
+import { Plus, Mail, MessageSquare, Phone, Users, Search, Filter, Download, ArrowUpRight } from "lucide-react";
 import { format } from "date-fns";
+import { Link } from "wouter";
+import { downloadAuthenticated } from "@/lib/authFetch";
 import { NewCommunicationDialog } from "@/components/dialogs/communication-dialogs";
 import { RichTextViewer } from "@/components/mobile/RichTextViewer";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
@@ -113,6 +115,7 @@ export default function Communications() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All channels</SelectItem>
+            <SelectItem value="dpr">Site DPR Logs</SelectItem>
             <SelectItem value="email">Email</SelectItem>
             <SelectItem value="phone">Phone Call</SelectItem>
             <SelectItem value="meeting">Meeting</SelectItem>
@@ -151,9 +154,30 @@ export default function Communications() {
                     {format(new Date(comm.communicationDate), "MMM d, yyyy h:mm a")}
                   </span>
                 </div>
-                <div className="text-xs text-muted-foreground font-medium">
-                  {comm.projectName || "General"}
-                  {comm.participants ? ` · ${comm.participants}` : ""}
+                <div className="text-xs text-muted-foreground font-medium flex items-center justify-between gap-2 flex-wrap">
+                  <span>
+                    {comm.projectName || "General"}
+                    {comm.participants ? ` · ${comm.participants}` : ""}
+                  </span>
+                  {String(comm.communicationType || "").toLowerCase() === "dpr" && (
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-6 px-2 text-[10px] gap-1"
+                        onClick={() => void downloadAuthenticated(`/api/reports/dpr/${comm.id}/pdf`, { openInTab: true }).catch(() => {})}
+                      >
+                        <Download className="w-3 h-3" /> PDF
+                      </Button>
+                      {comm.projectId && (
+                        <Link href={`/projects/${comm.projectId}?tab=dpr`}>
+                          <Button size="sm" variant="ghost" className="h-6 px-2 text-[10px] gap-1 text-primary">
+                            Project DPR <ArrowUpRight className="w-3 h-3" />
+                          </Button>
+                        </Link>
+                      )}
+                    </div>
+                  )}
                 </div>
                 {comm.content && <RichTextViewer content={comm.content} className="text-sm mt-2" />}
               </div>

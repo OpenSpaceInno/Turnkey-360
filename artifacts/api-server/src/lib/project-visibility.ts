@@ -40,77 +40,21 @@ export interface ProjectVisibilityUser {
   tenantId?: number | null;
   activeRole?: string;
   roles?: string[];
+  email?: string | null;
 }
 
-export function isProjectVisibleToUser(
+export const ORG_WIDE_PROJECT_ROLES = ["super_admin", "admin", "sales_manager", "accountant"];
+
+export function isUserDirectlyAssignedToProject(
   project: ProjectVisibilitySubject,
-  user: ProjectVisibilityUser,
-  forceAssignedOnly = false
+  uid: number,
+  indirectProjectIds?: Set<number> | null,
 ): boolean {
-  if (
-    project.tenantId != null &&
-    user.tenantId != null &&
-    Number(project.tenantId) !== Number(user.tenantId)
-  ) {
-    return false;
-  }
-  const uid = Number(user.id);
-  const activeRole = user.activeRole || "viewer";
+  if (!Number.isInteger(uid) || uid <= 0) return false;
   const customMap = parseLeadershipAssignments(project.leadershipAssignments);
+  if (Object.values(customMap).includes(uid)) return true;
 
-  // Admins and sales managers have org-wide visibility unless explicitly requesting assigned-only
-  if (!forceAssignedOnly) {
-    if (activeRole === "admin" || activeRole === "sales_manager") {
-      return true;
-    }
-  }
-
-  if (customMap[activeRole] === uid) {
-    return true;
-  }
-
-  if (activeRole === "project_manager" || activeRole.includes("project_manager")) {
-    return Number(project.projectManagerId) === uid || Number(project.createdById) === uid;
-  }
-
-  if (activeRole === "engineer") {
-    return Number(project.siteEngineerId) === uid || Number(project.qaEngineerId) === uid;
-  }
-
-  if (activeRole === "supervisor") {
-    return Number(project.siteSupervisorId) === uid;
-  }
-
-  if (activeRole === "qa_engineer") {
-    return Number(project.qaEngineerId) === uid || Number(project.siteEngineerId) === uid;
-  }
-
-  if (activeRole === "storekeeper") {
-    return Number(project.storekeeperId) === uid;
-  }
-
-  if (activeRole === "subcontractor") {
-    return Number(project.subcontractorId) === uid || Number(project.clientPmcId) === uid;
-  }
-
-  if (activeRole === "accountant") {
-    return Number(project.accountantId) === uid;
-  }
-
-  if (activeRole === "procurement_officer") {
-    return Number(project.procurementOfficerId) === uid;
-  }
-
-  if (activeRole === "sales_manager") {
-    return Number(project.salesManagerId) === uid;
-  }
-
-  if (activeRole === "viewer") {
-    return Number(project.clientPmcId) === uid;
-  }
-
-  return (
-    Object.values(customMap).includes(uid) ||
+  if (
     Number(project.projectManagerId) === uid ||
     Number(project.siteEngineerId) === uid ||
     Number(project.siteSupervisorId) === uid ||
@@ -122,5 +66,37 @@ export function isProjectVisibleToUser(
     Number(project.salesManagerId) === uid ||
     Number(project.clientPmcId) === uid ||
     Number(project.createdById) === uid
-  );
+  ) {
+    return true;
+  }
+
+  if (project.id != null && indirectProjectIds?.has(Number(project.id))) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isProjectVisibleToUser(
+  project: ProjectVisibilitySubject,
+  user: ProjectVisibilityUser,
+  forceAssignedOnly = false,
+  indirectProjectIds?: Set<number> | null,
+): boolean {
+  if (
+    project.tenantId != null &&
+    user.tenantId != null &&
+    Number(project.tenantId) !== Number(user.tenantId)
+  ) {
+    return false;
+  }
+
+  const uid = Number(user.id);
+  const activeRole = user.activeRole || "viewer";
+
+  if (!forceAssignedOnly && ORG_WIDE_PROJECT_ROLES.includes(activeRole)) {
+    return true;
+  }
+
+  return isUserDirectlyAssignedToProject(project, uid, indirectProjectIds);
 }

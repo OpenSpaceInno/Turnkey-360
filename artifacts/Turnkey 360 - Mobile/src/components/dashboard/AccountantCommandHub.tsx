@@ -63,7 +63,11 @@ export function AccountantCommandHub() {
     (b: any) => b.status === "draft" || b.status === "submitted" || b.status === "verified"
   );
   const pendingExpenses = (expenses || []).filter(
-    (e: any) => e.status === "submitted" || e.status === "approved"
+    (e: any) =>
+      e.status === "submitted" ||
+      e.status === "pending" ||
+      e.status === "pending_approval" ||
+      e.status === "approved"
   );
 
   return (
@@ -245,6 +249,14 @@ export function AccountantCommandHub() {
                           </span>
                         </div>
 
+                        {bill.projectId && (
+                          <Link href={`/projects/${bill.projectId}?tab=budget`}>
+                            <Button size="sm" variant="ghost" className="h-8 text-xs gap-1">
+                              <span>Project</span>
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                            </Button>
+                          </Link>
+                        )}
                         <Link href="/finance/ar">
                           <Button size="sm" variant="outline" className="h-8 text-xs gap-1">
                             <span>Open Bill</span>
@@ -299,6 +311,14 @@ export function AccountantCommandHub() {
                           {INR(Number(po.totalAmount || 0))}
                         </span>
                       </div>
+                      {po.projectId && (
+                        <Link href={`/projects/${po.projectId}?tab=budget`}>
+                          <Button size="sm" variant="ghost" className="h-8 text-xs gap-1">
+                            <span>Project</span>
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </Button>
+                        </Link>
+                      )}
                       <Link href="/finance/ap">
                         <Button size="sm" variant="outline" className="h-8 text-xs gap-1">
                           Verify Invoice

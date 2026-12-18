@@ -58,6 +58,18 @@ export default function Projects() {
       matchesUid(pAny.siteSupervisor?.id) ||
       matchesUid(pAny.qaEngineerId) ||
       matchesUid(pAny.qaEngineer?.id) ||
+      matchesUid(pAny.storekeeperId) ||
+      matchesUid(pAny.storekeeper?.id) ||
+      matchesUid(pAny.subcontractorId) ||
+      matchesUid(pAny.subcontractor?.id) ||
+      matchesUid(pAny.accountantId) ||
+      matchesUid(pAny.accountant?.id) ||
+      matchesUid(pAny.procurementOfficerId) ||
+      matchesUid(pAny.procurementOfficer?.id) ||
+      matchesUid(pAny.salesManagerId) ||
+      matchesUid(pAny.salesManager?.id) ||
+      matchesUid(pAny.clientPmcId) ||
+      matchesUid(pAny.clientPmc?.id) ||
       matchesUid(pAny.createdById)
     );
   });
@@ -197,7 +209,7 @@ export default function Projects() {
                   </div>
 
                   {/* Assigned Team Badges */}
-                  {(pAny.projectManager || pAny.siteEngineer || pAny.siteSupervisor || pAny.qaEngineer) && (
+                  {(pAny.projectManager || pAny.siteEngineer || pAny.siteSupervisor || pAny.qaEngineer || pAny.subcontractor || pAny.accountant || pAny.storekeeper) && (
                     <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t text-[11px]">
                       {pAny.projectManager && (
                         <Badge variant="outline" className="text-[10px] py-0 px-1.5 bg-blue-50/70 text-blue-700 border-blue-200">
@@ -217,6 +229,21 @@ export default function Projects() {
                       {pAny.qaEngineer && (
                         <Badge variant="outline" className="text-[10px] py-0 px-1.5 bg-rose-50/70 text-rose-700 border-rose-200">
                           QA: {pAny.qaEngineer.name.split(" ")[0]}
+                        </Badge>
+                      )}
+                      {pAny.subcontractor && (
+                        <Badge variant="outline" className="text-[10px] py-0 px-1.5 bg-orange-50/70 text-orange-700 border-orange-200">
+                          Sub: {pAny.subcontractor.name.split(" ")[0]}
+                        </Badge>
+                      )}
+                      {pAny.accountant && (
+                        <Badge variant="outline" className="text-[10px] py-0 px-1.5 bg-purple-50/70 text-purple-700 border-purple-200">
+                          Acc: {pAny.accountant.name.split(" ")[0]}
+                        </Badge>
+                      )}
+                      {pAny.storekeeper && (
+                        <Badge variant="outline" className="text-[10px] py-0 px-1.5 bg-teal-50/70 text-teal-700 border-teal-200">
+                          Store: {pAny.storekeeper.name.split(" ")[0]}
                         </Badge>
                       )}
                     </div>

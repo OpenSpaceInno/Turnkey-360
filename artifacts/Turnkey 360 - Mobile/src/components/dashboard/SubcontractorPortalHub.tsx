@@ -42,6 +42,7 @@ import { formatMoney } from "@/lib/currency";
 import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { useToast } from "@/hooks/use-toast";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
 
 import { PocketDrawingsModal } from "@/components/field/PocketDrawingsModal";
 
@@ -54,7 +55,7 @@ export function SubcontractorPortalHub() {
   const { data: user } = useGetCurrentUser();
   const { data: projects, isLoading: loadingProjects } = useListProjects();
 
-  const [selectedProjectId, setSelectedProjectId] = useState<number>(1);
+  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
   const [activeTab, setActiveTab] = useState<"packages" | "claim" | "history" | "bills">("packages");
   const [showDrawings, setShowDrawings] = useState(false);
 
@@ -80,7 +81,7 @@ export function SubcontractorPortalHub() {
     }
   }, [activeProject?.id]);
 
-  const currentProjectId = activeProject?.id || selectedProjectId;
+  const currentProjectId = activeProject?.id ?? selectedProjectId;
 
   // Fetch Subcontractor Portal Data (Isolated scope)
   const {
@@ -161,7 +162,7 @@ export function SubcontractorPortalHub() {
       setActiveTab("history");
       void refetchMbs();
       void refetchPortal();
-      queryClient.invalidateQueries({ queryKey: ["approvals_summary"] });
+      void invalidateWorkflowQueries(queryClient, currentProjectId);
     },
     onError: (err: any) => {
       toast({
@@ -238,8 +239,12 @@ export function SubcontractorPortalHub() {
           </span>
           {loadingProjects ? (
             <span className="text-xs text-slate-400">Loading {projectLabel.toLowerCase()}s...</span>
+          ) : !projects || projects.length === 0 ? (
+            <span className="text-xs text-amber-300 font-medium">
+              No {projectLabel.toLowerCase()} assigned yet — ask your PM or Admin to assign you under Project Governance or a Work Order.
+            </span>
           ) : (
-            projects?.map((p) => {
+            projects.map((p) => {
               const isSelected = p.id === (activeProject?.id || selectedProjectId);
               return (
                 <button

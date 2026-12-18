@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { useListProjects, useGetCurrentUser } from "@workspace/api-client-react";
+import { useListProjects, useGetCurrentUser, useListExpenses, getListExpensesQueryKey } from "@workspace/api-client-react";
 import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
+import { ExpenseWorkflowPanel } from "@/components/field/ExpenseWorkflowPanel";
 import { QuickExpenseDialog } from "@/components/field/QuickExpenseDialog";
 import { Button } from "@/components/ui/button";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
@@ -11,8 +12,17 @@ export default function SiteExpensesPage() {
   const { data: projects = [] } = useListProjects();
   const { terminology } = useTenantConfig();
   const siteLabel = terminology.siteLabel || "Site";
+  const role = (user?.activeRole as string) || "viewer";
+  const canReviewTeamExpenses = ["admin", "super_admin", "project_manager", "accountant"].includes(role);
+  const { data: allExpensesRaw, isLoading: loadingAllExpenses } = useListExpenses(undefined, {
+    query: { enabled: canReviewTeamExpenses, queryKey: getListExpensesQueryKey() },
+  });
   const [selectedProjectId, setSelectedProjectId] = useState<number | undefined>(undefined);
   const [requestOpen, setRequestOpen] = useState(false);
+
+  const filteredTeamExpenses = (Array.isArray(allExpensesRaw) ? allExpensesRaw : []).filter((e: any) =>
+    selectedProjectId ? Number(e.projectId) === selectedProjectId : true,
+  );
 
   return (
     <div className="space-y-5 max-w-4xl mx-auto pb-8">
@@ -64,9 +74,21 @@ export default function SiteExpensesPage() {
         </div>
       )}
 
+      {canReviewTeamExpenses && (
+        <div className="space-y-2">
+          <h2 className="text-sm font-bold text-foreground">
+            {selectedProjectId ? "Project Team Expense Approvals" : "Team Expense Claims Awaiting Review & Settlement"}
+          </h2>
+          <ExpenseWorkflowPanel
+            expenses={filteredTeamExpenses}
+            isLoading={loadingAllExpenses}
+          />
+        </div>
+      )}
+
       <MySiteExpenseRequestsCard
         projectId={selectedProjectId}
-        title={selectedProjectId ? "Project Expense Requests" : "My Submitted Expense Requests"}
+        title={selectedProjectId ? "My Project Expense Requests" : "My Submitted Expense Requests"}
       />
 
       <QuickExpenseDialog

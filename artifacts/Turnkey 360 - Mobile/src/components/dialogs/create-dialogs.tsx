@@ -18,6 +18,13 @@ import {
   getGetDashboardSummaryQueryKey,
 } from "@workspace/api-client-react";
 import {
+  ProjectLeadershipFields,
+  initLeadershipState,
+  toLeadershipPayload,
+  type LeadershipState,
+} from "@/components/projects/ProjectLeadershipFields";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -304,6 +311,7 @@ export function NewProjectDialog({ trigger, onCreated }: { trigger: ReactNode; o
   const create = useCreateProject();
   const { data: usersList } = useListUsers();
 
+  const [leadership, setLeadership] = useState<LeadershipState>(() => initLeadershipState());
   const [form, setForm] = useState({
     name: "",
     type: "",
@@ -315,10 +323,6 @@ export function NewProjectDialog({ trigger, onCreated }: { trigger: ReactNode; o
     contractValue: "",
     approvedBudget: "",
     overheadPercent: "10",
-    projectManagerId: "none",
-    siteEngineerId: "none",
-    siteSupervisorId: "none",
-    qaEngineerId: "none",
     teamSize: "",
     siteLat: "",
     siteLng: "",
@@ -332,7 +336,6 @@ export function NewProjectDialog({ trigger, onCreated }: { trigger: ReactNode; o
       toast({ title: "Project name is required", variant: "destructive" });
       return;
     }
-    const toId = (val: string) => (!val || val === "none" ? undefined : Number(val));
     const budgetNum = form.approvedBudget ? Number(form.approvedBudget) : (form.budget ? Number(form.budget) : undefined);
     const contractNum = form.contractValue ? Number(form.contractValue) : (form.budget ? Number(form.budget) : undefined);
 
@@ -349,10 +352,7 @@ export function NewProjectDialog({ trigger, onCreated }: { trigger: ReactNode; o
           contractValue: contractNum,
           approvedBudget: budgetNum,
           overheadPercent: form.overheadPercent !== "" ? Number(form.overheadPercent) : 10,
-          projectManagerId: toId(form.projectManagerId),
-          siteEngineerId: toId(form.siteEngineerId),
-          siteSupervisorId: toId(form.siteSupervisorId),
-          qaEngineerId: toId(form.qaEngineerId),
+          ...toLeadershipPayload(leadership),
           teamSize: form.teamSize ? Number(form.teamSize) : undefined,
           siteLat: form.siteLat ? Number(form.siteLat) : undefined,
           siteLng: form.siteLng ? Number(form.siteLng) : undefined,
@@ -365,12 +365,10 @@ export function NewProjectDialog({ trigger, onCreated }: { trigger: ReactNode; o
             | "completed",
         } as any,
       });
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: getListProjectsQueryKey() }),
-        qc.invalidateQueries({ queryKey: getGetDashboardSummaryQueryKey() }),
-      ]);
+      await invalidateWorkflowQueries(qc, created?.id);
       toast({ title: "Project Created", description: `Project "${form.name}" created with assigned team.` });
       setOpen(false);
+      setLeadership(initLeadershipState());
       setForm({
         name: "",
         type: "",
@@ -382,10 +380,6 @@ export function NewProjectDialog({ trigger, onCreated }: { trigger: ReactNode; o
         contractValue: "",
         approvedBudget: "",
         overheadPercent: "10",
-        projectManagerId: "none",
-        siteEngineerId: "none",
-        siteSupervisorId: "none",
-        qaEngineerId: "none",
         teamSize: "",
         siteLat: "",
         siteLng: "",
@@ -529,89 +523,12 @@ export function NewProjectDialog({ trigger, onCreated }: { trigger: ReactNode; o
             </Select>
           </Field>
 
-          {/* Assigned Project Leadership Team */}
-          <div className="sm:col-span-2 p-3 bg-muted/40 rounded-lg border space-y-3">
-            <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block">
-              Assigned Project Leadership Team
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Project Manager (PM)">
-                <Select
-                  value={form.projectManagerId}
-                  onValueChange={(v) => setForm({ ...form, projectManagerId: v })}
-                >
-                  <SelectTrigger className="text-xs">
-                    <SelectValue placeholder="Select PM" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">-- Unassigned --</SelectItem>
-                    {usersList?.map((u) => (
-                      <SelectItem key={u.id} value={String(u.id)} className="text-xs">
-                        {u.name} ({(u as any).designation || u.activeRole})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-
-              <Field label="Site Engineer">
-                <Select
-                  value={form.siteEngineerId}
-                  onValueChange={(v) => setForm({ ...form, siteEngineerId: v })}
-                >
-                  <SelectTrigger className="text-xs">
-                    <SelectValue placeholder="Select Site Engineer" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">-- Unassigned --</SelectItem>
-                    {usersList?.map((u) => (
-                      <SelectItem key={u.id} value={String(u.id)} className="text-xs">
-                        {u.name} ({(u as any).designation || u.activeRole})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-
-              <Field label="Site Supervisor">
-                <Select
-                  value={form.siteSupervisorId}
-                  onValueChange={(v) => setForm({ ...form, siteSupervisorId: v })}
-                >
-                  <SelectTrigger className="text-xs">
-                    <SelectValue placeholder="Select Supervisor" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">-- Unassigned --</SelectItem>
-                    {usersList?.map((u) => (
-                      <SelectItem key={u.id} value={String(u.id)} className="text-xs">
-                        {u.name} ({(u as any).designation || u.activeRole})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-
-              <Field label="QA / QC Engineer">
-                <Select
-                  value={form.qaEngineerId}
-                  onValueChange={(v) => setForm({ ...form, qaEngineerId: v })}
-                >
-                  <SelectTrigger className="text-xs">
-                    <SelectValue placeholder="Select QA Engineer" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">-- Unassigned --</SelectItem>
-                    {usersList?.map((u) => (
-                      <SelectItem key={u.id} value={String(u.id)} className="text-xs">
-                        {u.name} ({(u as any).designation || u.activeRole})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-            </div>
-          </div>
+          {/* Assigned Project Leadership Team (all roles + custom roles) */}
+          <ProjectLeadershipFields
+            value={leadership}
+            onChange={setLeadership}
+            usersList={usersList as any}
+          />
 
           <div className="sm:col-span-2">
             <Field label="Description">
@@ -702,17 +619,10 @@ export function NewTaskDialog({
           startDate: form.startDate || undefined,
           endDate: form.endDate || undefined,
           priority: form.priority as "high" | "medium" | "low",
-          status: form.status as
-            | "todo"
-            | "in_progress"
-            | "in_review"
-            | "completed",
+          status: form.status as any,
         },
       });
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: getListTasksQueryKey() }),
-        qc.invalidateQueries({ queryKey: getGetDashboardSummaryQueryKey() }),
-      ]);
+      await invalidateWorkflowQueries(qc, Number(form.projectId));
       toast({ title: "Task Created", description: `Task "${form.title}" added to project.` });
       setOpen(false);
       setForm({
@@ -831,7 +741,7 @@ export function NewTaskDialog({
               <SelectContent>
                 <SelectItem value="todo">To do</SelectItem>
                 <SelectItem value="in_progress">In progress</SelectItem>
-                <SelectItem value="in_review">In review</SelectItem>
+                <SelectItem value="review">Ready for Review</SelectItem>
                 <SelectItem value="completed">Completed</SelectItem>
               </SelectContent>
             </Select>

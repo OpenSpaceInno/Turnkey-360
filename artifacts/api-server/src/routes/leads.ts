@@ -943,11 +943,24 @@ router.post("/leads/:id/convert", async (req, res): Promise<void> => {
 
   const projectBudget = finalApprovedBudget ?? finalContractValue;
 
-  const projectManagerId = body.projectManagerId ? Number(body.projectManagerId) : null;
-  const siteEngineerId = body.siteEngineerId ? Number(body.siteEngineerId) : null;
-  const siteSupervisorId = body.siteSupervisorId ? Number(body.siteSupervisorId) : null;
-  const qaEngineerId = body.qaEngineerId ? Number(body.qaEngineerId) : null;
-  const clientPmcId = body.clientPmcId ? Number(body.clientPmcId) : null;
+  const tenantUsers = await db
+    .select({ id: usersTable.id })
+    .from(usersTable)
+    .where(eq(usersTable.tenantId, Number(me.tenantId) || 1));
+  const validTenantUserIds = new Set(tenantUsers.map((u) => Number(u.id)));
+  const pickTenantUserId = (raw: unknown): number | null => {
+    const n = raw ? Number(raw) : NaN;
+    return Number.isInteger(n) && n > 0 && validTenantUserIds.has(n) ? n : null;
+  };
+  const projectManagerId = pickTenantUserId(body.projectManagerId);
+  const siteEngineerId = pickTenantUserId(body.siteEngineerId);
+  const siteSupervisorId = pickTenantUserId(body.siteSupervisorId);
+  const qaEngineerId = pickTenantUserId(body.qaEngineerId);
+  const subcontractorId = pickTenantUserId(body.subcontractorId);
+  const accountantId = pickTenantUserId(body.accountantId);
+  const storekeeperId = pickTenantUserId(body.storekeeperId);
+  const procurementOfficerId = pickTenantUserId(body.procurementOfficerId);
+  const clientPmcId = pickTenantUserId(body.clientPmcId);
 
   // Create Project, Stakeholder, Cost Budget, Tasks & Lead linkage atomically in one MySQL transaction
   const project = await db.transaction(async (tx) => {
@@ -967,6 +980,10 @@ router.post("/leads/:id/convert", async (req, res): Promise<void> => {
         siteEngineerId,
         siteSupervisorId,
         qaEngineerId,
+        subcontractorId,
+        accountantId,
+        storekeeperId,
+        procurementOfficerId,
         clientPmcId,
         description: `Converted from lead ${lead.leadNumber}.`,
         status: "planning",

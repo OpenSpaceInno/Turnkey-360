@@ -14,6 +14,7 @@ export interface LeadershipUserOption {
   id: number;
   name: string;
   activeRole?: string | null;
+  roles?: string[] | null;
   designation?: string | null;
 }
 
@@ -163,11 +164,27 @@ export function ProjectLeadershipFields({
                   <SelectItem value="none" className="text-xs text-muted-foreground">
                     -- Unassigned --
                   </SelectItem>
-                  {usersList?.map((u) => (
-                    <SelectItem key={u.id} value={String(u.id)} className="text-xs">
-                      {u.name} ({u.designation || u.activeRole})
-                    </SelectItem>
-                  ))}
+                  {(() => {
+                    const sorted = [...(usersList || [])].sort((a, b) => {
+                      const aMatch =
+                        a.activeRole === slot.roleKey ||
+                        (Array.isArray(a.roles) && a.roles.includes(slot.roleKey));
+                      const bMatch =
+                        b.activeRole === slot.roleKey ||
+                        (Array.isArray(b.roles) && b.roles.includes(slot.roleKey));
+                      if (aMatch !== bMatch) return aMatch ? -1 : 1;
+                      return a.name.localeCompare(b.name);
+                    });
+                    return sorted.map((u) => {
+                      const roleDisplay = String(u.activeRole || "user").replace(/_/g, " ");
+                      return (
+                        <SelectItem key={u.id} value={String(u.id)} className="text-xs">
+                          {u.name} · {roleDisplay}
+                          {u.designation ? ` (${u.designation})` : ""}
+                        </SelectItem>
+                      );
+                    });
+                  })()}
                 </SelectContent>
               </Select>
             </div>

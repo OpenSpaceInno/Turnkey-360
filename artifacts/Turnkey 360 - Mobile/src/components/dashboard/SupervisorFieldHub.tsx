@@ -37,6 +37,7 @@ import { format } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
 import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
 
 import { QuickPunchDialog } from "@/components/field/QuickPunchDialog";
 import { QuickMaterialRequestDialog } from "@/components/field/QuickMaterialRequestDialog";
@@ -212,6 +213,7 @@ export function SupervisorFieldHub() {
         description: data.message || `Saved attendance for ${totalWorkers} workers.`,
       });
       refetchSupervisor();
+      void invalidateWorkflowQueries(queryClient, currentProjectId);
     },
     onError: (err: any) => {
       toast({

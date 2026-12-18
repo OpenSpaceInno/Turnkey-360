@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
 import { RealtimePerformancePanel } from "@/components/performance/RealtimePerformancePanel";
 import { QuickExpenseDialog } from "@/components/field/QuickExpenseDialog";
 import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
@@ -26,7 +27,7 @@ import {
 export function QAEngineerHub() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const { data: projects = [] } = useListProjects();
+  const { data: projects = [], isLoading: loadingProjects } = useListProjects();
   const [selectedProjectId, setSelectedProjectId] = useState<number | undefined>();
   const [expenseOpen, setExpenseOpen] = useState(false);
 
@@ -80,8 +81,7 @@ export function QAEngineerHub() {
       return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["quality_checklists"] });
-      queryClient.invalidateQueries({ queryKey: ["quality_hold_points"] });
+      void invalidateWorkflowQueries(queryClient, pid);
       toast({ title: "ITP Sign-Off Saved" });
     },
     onError: (err: any) => {
@@ -104,7 +104,7 @@ export function QAEngineerHub() {
       return parseJsonResponseSafely(res);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["quality_ncrs"] });
+      void invalidateWorkflowQueries(queryClient, pid);
       toast({ title: "NCR Closed", description: "Quality non-conformance verified and closed." });
     },
   });
@@ -159,6 +159,18 @@ export function QAEngineerHub() {
           </div>
         </div>
       </div>
+
+      {!loadingProjects && projects.length === 0 && (
+        <Card className="border-dashed bg-muted/10">
+          <CardContent className="py-10 text-center space-y-1.5">
+            <AlertTriangle className="w-8 h-8 text-amber-500 mx-auto" />
+            <p className="text-sm font-semibold text-foreground">No Projects Assigned to Your QA/QC Role</p>
+            <p className="text-xs text-muted-foreground max-w-md mx-auto">
+              Ask your Project Manager or Administrator to assign you as QA / QC Engineer under Project Governance to inspect checklists and NCRs.
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {isChecklistsError && (
         <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 flex items-center justify-between gap-2 text-xs text-destructive">

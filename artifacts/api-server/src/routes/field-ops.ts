@@ -23,7 +23,7 @@ import { getCurrentUser } from "../lib/session";
 import { requireRole, resolveRequestUser } from "../lib/auth-middleware";
 import { normalizeModuleKeys } from "../lib/saas-domains";
 import { numKeys } from "../lib/transforms";
-import { parseLeadershipAssignments } from "../lib/project-visibility";
+import { parseLeadershipAssignments, ORG_WIDE_PROJECT_ROLES } from "../lib/project-visibility";
 import { isProjectVisibleToUser, ensureProjectAccess, getUserScope } from "./projects";
 import {
   calculateAttendanceDay,
@@ -1479,24 +1479,19 @@ router.get("/approvals/summary", async (req, res): Promise<void> => {
     const enabledSet = new Set(normalizedModules);
     const hasModule = (k: string) => enabledSet.size === 0 || enabledSet.has(k);
 
-    let visibleProjectIds: Set<number> | null = null;
-    if (!isAdmin && me) {
-      const allProjects = await db.select().from(projectsTable).where(eq(projectsTable.tenantId, tenantId));
-      const visible = allProjects.filter((p) => isProjectVisibleToUser(p, me));
-      visibleProjectIds = new Set(visible.map((p) => p.id));
-      if (visibleProjectIds.size === 0) {
-        res.json({
-          totalCount: 0,
-          dprs: [],
-          materialRequests: [],
-          expenses: [],
-          raBills: [],
-          variationOrders: [],
-          measurementBooks: [],
-          tasksAwaitingReview: [],
-        });
-        return;
-      }
+    const { visibleProjectIds } = await getUserScope(req, ORG_WIDE_PROJECT_ROLES);
+    if (visibleProjectIds && visibleProjectIds.size === 0) {
+      res.json({
+        totalCount: 0,
+        dprs: [],
+        materialRequests: [],
+        expenses: [],
+        raBills: [],
+        variationOrders: [],
+        measurementBooks: [],
+        tasksAwaitingReview: [],
+      });
+      return;
     }
 
     // 1. Pending DPRs (gated by dpr module)

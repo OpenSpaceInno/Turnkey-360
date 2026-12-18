@@ -44,6 +44,7 @@ import {
 import { format } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
 
 import { StepDprWizardModal } from "@/components/field/StepDprWizardModal";
 import { QuickAttendanceDialog } from "@/components/field/QuickAttendanceDialog";
@@ -205,9 +206,19 @@ export function EngineerFieldHub() {
   }, [punchItems, activeProject]);
 
   // Quick Task Progress Updater
-  const handleProgressIncrement = async (task: any, forceComplete = false) => {
-    const nextProgress = forceComplete ? 100 : Math.min(100, (task.progress || 0) + 25);
-    const nextStatus = nextProgress >= 100 ? "completed" : "in_progress";
+  const handleProgressIncrement = async (task: any, mode: "step" | "complete" | "review" = "step") => {
+    const nextProgress =
+      mode === "complete"
+        ? 100
+        : mode === "review"
+          ? Math.max(90, Number(task.progress || 0))
+          : Math.min(100, (task.progress || 0) + 25);
+    const nextStatus =
+      mode === "review"
+        ? "review"
+        : nextProgress >= 100
+          ? "completed"
+          : "in_progress";
 
     try {
       await updateTask.mutateAsync({
@@ -219,9 +230,9 @@ export function EngineerFieldHub() {
           status: nextStatus as any,
         },
       });
-      queryClient.invalidateQueries();
+      await invalidateWorkflowQueries(queryClient, task.projectId);
       toast({
-        title: "Progress Updated",
+        title: mode === "review" ? "Submitted for PM Review" : "Progress Updated",
         description: `Task updated to ${nextProgress}% (${nextStatus.replace("_", " ")}).`,
       });
     } catch (err: any) {
@@ -602,7 +613,7 @@ export function EngineerFieldHub() {
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => handleProgressIncrement(task)}
+                          onClick={() => handleProgressIncrement(task, "step")}
                           className="h-6 px-2 text-[10px] font-bold rounded-md gap-0.5 cursor-pointer"
                         >
                           <Plus className="w-3 h-3" /> 25% Done
@@ -610,8 +621,17 @@ export function EngineerFieldHub() {
 
                         <Button
                           size="sm"
+                          variant="outline"
+                          onClick={() => handleProgressIncrement(task, "review")}
+                          className="h-6 px-2 text-[10px] text-sky-700 border-sky-200 hover:bg-sky-50 rounded-md gap-0.5 cursor-pointer"
+                        >
+                          Review
+                        </Button>
+
+                        <Button
+                          size="sm"
                           variant="ghost"
-                          onClick={() => handleProgressIncrement(task, true)}
+                          onClick={() => handleProgressIncrement(task, "complete")}
                           className="h-6 px-2 text-[10px] text-emerald-600 hover:bg-emerald-50 rounded-md gap-0.5 cursor-pointer"
                         >
                           <Check className="w-3 h-3" /> Complete

@@ -6,6 +6,8 @@ import {
   useListPurchaseOrders,
 } from "@workspace/api-client-react";
 import { MobileApprovalCard, MobileApprovalItem } from "@/components/mobile/MobileApprovalCard";
+import { mapApprovalsSummaryToItems } from "@/components/mobile/MobileApprovalDetailDialog";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
 import { DprRegisterPanel } from "@/components/field/DprRegisterPanel";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +29,7 @@ export default function ApprovalsPage() {
   const procurementEnabled = isModuleEnabled("procurement");
   const dprEnabled = isModuleEnabled("dpr");
   const financeEnabled = isModuleEnabled("finance");
+  const tasksEnabled = isModuleEnabled("tasks");
   const role = (user?.activeRole as string) || "viewer";
   const canApprove = ["admin", "super_admin", "project_manager", "accountant"].includes(role);
   const [filterType, setFilterType] = useState<string>("all");
@@ -58,16 +61,20 @@ export default function ApprovalsPage() {
     enabled: canApprove,
   });
 
-  const handleRefresh = () => {
+  const handleRefresh = (projectId?: number | null) => {
     void refetchSummary();
     void refetchMrs();
     void refetchPos();
     void queryClient.invalidateQueries({ queryKey: ["approvals_summary"] });
+    if (projectId !== undefined) {
+      void invalidateWorkflowQueries(queryClient, projectId);
+    }
   };
 
   const categoryTabs = useMemo(() => {
     const tabs: Array<{ key: string; label: string }> = [{ key: "all", label: "All Pending" }];
     if (dprEnabled) tabs.push({ key: "dpr", label: dprLabel });
+    if (tasksEnabled) tabs.push({ key: "task_review", label: "Task Review" });
     if (procurementEnabled) tabs.push({ key: "material_request", label: `${materialLabel} Indents` });
     if (financeEnabled) {
       tabs.push({ key: "expense", label: `${siteLabel} Expenses` });
@@ -78,98 +85,38 @@ export default function ApprovalsPage() {
     if (procurementEnabled) tabs.push({ key: "purchase_order", label: "Purchase Orders" });
     if (dprEnabled) tabs.push({ key: "dpr_register", label: `All ${dprLabel} List` });
     return tabs;
-  }, [dprEnabled, procurementEnabled, financeEnabled, dprLabel, materialLabel, siteLabel]);
+  }, [dprEnabled, tasksEnabled, procurementEnabled, financeEnabled, dprLabel, materialLabel, siteLabel]);
 
   const approvalItems = useMemo<MobileApprovalItem[]>(() => {
-    const items: MobileApprovalItem[] = [];
-
-    if (dprEnabled) {
-      (summary?.dprs || []).forEach((dpr: any) => {
-        items.push({
-          id: dpr.id,
-          type: "dpr",
-          title: dpr.title || dpr.workDoneSummary || dprLabel,
-          referenceNumber: `DPR-${String(dpr.id).padStart(4, "0")}`,
-          projectName: dpr.projectName || `${projectLabel} #${dpr.projectId}`,
-          requesterOrVendor: `Submitted by ${dpr.submittedBy || "Field Team"}`,
-          amountOrQuantity: `${dpr.totalLabour || dpr.laborHeadcount || 0} workers`,
-          status: dpr.status || "submitted",
-          details: dpr.workExecuted || dpr.workDoneSummary || dpr.notes,
-          photos: Array.isArray(dpr.photos) ? dpr.photos.map((p: any) => p?.url || p).filter(Boolean) : undefined,
-        });
-      });
-    }
-
-    if (financeEnabled) {
-      (summary?.expenses || []).forEach((exp: any) => {
-        items.push({
-          id: exp.id,
-          type: "expense",
-          title: exp.title || exp.notes || "Expense Claim",
-          referenceNumber: `EXP-${String(exp.id).padStart(4, "0")}`,
-          projectName: exp.projectName || `${projectLabel} #${exp.projectId}`,
-          requesterOrVendor: `Claimed by ${exp.submittedBy || "Team Member"}`,
-          amountOrQuantity: formatMoney(exp.amount || 0),
-          status: exp.status || "submitted",
-          details: exp.notes,
-        });
-      });
-
-      (summary?.raBills || []).forEach((ra: any) => {
-        items.push({
-          id: ra.id,
-          type: "ra_bill",
-          title: ra.title || "Running Account Bill",
-          referenceNumber: ra.billNumber || `RA-${String(ra.id).padStart(4, "0")}`,
-          projectName: ra.projectName || `${projectLabel} #${ra.projectId}`,
-          requesterOrVendor: "Progressive Billing Certification",
-          amountOrQuantity: formatMoney(ra.amount || 0),
-          status: ra.status || "submitted",
-        });
-      });
-
-      (summary?.variationOrders || []).forEach((vo: any) => {
-        items.push({
-          id: vo.id,
-          type: "variation_order",
-          title: vo.title || "Variation Order",
-          referenceNumber: vo.referenceNumber || `VO-${String(vo.id).padStart(4, "0")}`,
-          projectName: vo.projectName || `${projectLabel} #${vo.projectId}`,
-          requesterOrVendor: vo.status === "pm_approved" ? "Awaiting Client Sign-Off" : "Awaiting PM Approval",
-          amountOrQuantity: formatMoney(vo.amount || 0),
-          status: vo.status || "submitted",
-          details: vo.notes,
-        });
-      });
-
-      (summary?.measurementBooks || []).forEach((mb: any) => {
-        items.push({
-          id: mb.id,
-          type: "measurement_book",
-          title: mb.title || "Measurement Book",
-          referenceNumber: mb.referenceNumber || `MB-${String(mb.id).padStart(4, "0")}`,
-          projectName: mb.projectName || `${projectLabel} #${mb.projectId}`,
-          requesterOrVendor: mb.status === "verified" ? "Ready to Certify" : "Measurement Verification",
-          amountOrQuantity: Number(mb.amount || 0) > 0 ? formatMoney(mb.amount) : "Qty Verification",
-          status: mb.status || "submitted",
-          details: mb.notes,
-        });
-      });
-    }
+    const items: MobileApprovalItem[] = mapApprovalsSummaryToItems(summary, {
+      projectLabel,
+      formatMoney,
+    }).filter((item) => {
+      if (item.type === "dpr") return dprEnabled;
+      if (item.type === "task_review") return tasksEnabled;
+      if (item.type === "material_request") return procurementEnabled;
+      if (["expense", "ra_bill", "variation_order", "measurement_book"].includes(item.type)) return financeEnabled;
+      return true;
+    });
 
     if (procurementEnabled) {
       (materialRequests || [])
         .filter((mr) => mr.status === "pending" || (mr.status as string) === "submitted")
         .forEach((mr) => {
+          if (items.some((existing) => existing.type === "material_request" && existing.id === mr.id)) {
+            return;
+          }
           items.push({
             id: mr.id,
             type: "material_request",
             title: mr.title || mr.description || "Material Requisition",
             referenceNumber: `MR-${String(mr.id).padStart(4, "0")}`,
+            projectId: mr.projectId,
             projectName: mr.projectName || `${projectLabel} #${mr.projectId}`,
             requesterOrVendor: `Requested by ${mr.createdByName || "Field Team"}`,
             amountOrQuantity: `${mr.quantity || 0} ${mr.unit || "Nos"}`,
             status: mr.status,
+            details: mr.description || undefined,
           });
         });
 
@@ -181,16 +128,18 @@ export default function ApprovalsPage() {
             type: "purchase_order",
             title: po.description || "Purchase Order",
             referenceNumber: po.poNumber || `PO-${po.id}`,
+            projectId: po.projectId,
             projectName: po.projectName || `${projectLabel} #${po.projectId}`,
             requesterOrVendor: po.vendorName || "Vendor",
             amountOrQuantity: formatMoney(po.totalAmount || 0),
             status: po.status,
+            details: po.description || undefined,
           });
         });
     }
 
     return items;
-  }, [summary, materialRequests, purchaseOrders, projectLabel, dprLabel, dprEnabled, financeEnabled, procurementEnabled]);
+  }, [summary, materialRequests, purchaseOrders, projectLabel, dprEnabled, tasksEnabled, financeEnabled, procurementEnabled]);
 
   const filteredItems = useMemo(
     () => (filterType === "all" ? approvalItems : approvalItems.filter((item) => item.type === filterType)),
@@ -215,7 +164,7 @@ export default function ApprovalsPage() {
           </p>
         </div>
 
-        <Button variant="outline" size="sm" onClick={handleRefresh} disabled={isLoading} className="gap-1.5 self-start sm:self-auto">
+        <Button variant="outline" size="sm" onClick={() => handleRefresh()} disabled={isLoading} className="gap-1.5 self-start sm:self-auto">
           <RefreshCw className={cn("h-4 w-4", isLoading && "animate-spin")} />
           Refresh Queue
         </Button>
@@ -292,7 +241,7 @@ export default function ApprovalsPage() {
                 <MobileApprovalCard
                   key={`${item.type}-${item.id}`}
                   item={item}
-                  onActionComplete={handleRefresh}
+                  onActionComplete={(pid) => handleRefresh(pid ?? item.projectId)}
                 />
               ))}
             </div>

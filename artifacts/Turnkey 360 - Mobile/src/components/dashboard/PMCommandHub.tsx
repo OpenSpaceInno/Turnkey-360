@@ -1,7 +1,5 @@
-import { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
-import { ResolvedImage } from "@/components/common/ResolvedImage";
 import {
   Card,
   CardContent,
@@ -14,15 +12,6 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Textarea } from "@/components/ui/textarea";
-import {
   useListProjects,
   useGetDashboardSummary,
   useGetCurrentUser,
@@ -32,20 +21,13 @@ import {
   HardHat,
   ShieldCheck,
   CheckCircle2,
-  XCircle,
-  AlertTriangle,
-  Clock,
   Banknote,
   ShoppingCart,
   Receipt,
   FileCheck,
   Users,
-  Eye,
   RotateCcw,
   ChevronRight,
-  Sparkles,
-  MapPin,
-  Calendar,
   Layers,
 } from "lucide-react";
 import { format } from "date-fns";
@@ -53,14 +35,15 @@ import { formatMoney } from "@/lib/currency";
 import { RealtimePerformancePanel } from "@/components/performance/RealtimePerformancePanel";
 import { PortfolioFinancialComparisonCard } from "@/components/projects/ProjectReviewPanels";
 import { DprRegisterPanel } from "@/components/field/DprRegisterPanel";
-import { parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
+import { MobileApprovalCard } from "@/components/mobile/MobileApprovalCard";
+import { mapApprovalsSummaryToItems } from "@/components/mobile/MobileApprovalDetailDialog";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
+import { parseJsonResponseSafely } from "@/lib/authFetch";
 import { useTenantConfig } from "@/hooks/useTenantConfig";
-import { useToast } from "@/hooks/use-toast";
 
 const INR = (v: number) => formatMoney(v);
 
 export function PMCommandHub() {
-  const { toast } = useToast();
   const queryClient = useQueryClient();
   const { terminology, isModuleEnabled } = useTenantConfig();
   const siteLabel = terminology.siteLabel || "Site";
@@ -68,6 +51,7 @@ export function PMCommandHub() {
   const dprLabel = terminology.dprLabel || "DPR";
   const materialLabel = terminology.materialLabel || "Material Requests";
   const dprEnabled = isModuleEnabled("dpr");
+  const tasksEnabled = isModuleEnabled("tasks");
   const procurementEnabled = isModuleEnabled("procurement");
   const financeEnabled = isModuleEnabled("finance");
   const { data: user } = useGetCurrentUser();
@@ -92,159 +76,26 @@ export function PMCommandHub() {
     },
   });
 
-  // Revision Dialog State
-  const [revisionDialogOpen, setRevisionDialogOpen] = useState(false);
-  const [revisionDprId, setRevisionDprId] = useState<number | null>(null);
-  const [revisionNotes, setRevisionNotes] = useState("");
-  const [actionLoading, setActionLoading] = useState(false);
-
-  // Evidence Modal State (e.g. view full DPR photos)
-  const [evidenceDpr, setEvidenceDpr] = useState<any | null>(null);
-
-  // Approval Handlers
-  const handleApproveDpr = async (id: number) => {
-    setActionLoading(true);
-    try {
-      const res = await fetch(`/api/dpr/${id}/approve`, { method: "POST", credentials: "include" });
-      await parseJsonResponseSafely(res);
-      toast({ title: "DPR Approved", description: "Daily progress verified for billing & records." });
-      refetchApprovals();
-      queryClient.invalidateQueries();
-    } catch (err: any) {
-      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to approve DPR."), variant: "destructive" });
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleRequestRevisionDpr = async () => {
-    if (!revisionDprId) return;
-    setActionLoading(true);
-    try {
-      const res = await fetch(`/api/dpr/${revisionDprId}/request-revision`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ notes: revisionNotes || "Please update site execution and photos." }),
-      });
-      await parseJsonResponseSafely(res);
-      toast({ title: "Revision Requested", description: "DPR returned to site engineer/supervisor for updates." });
-      setRevisionDialogOpen(false);
-      setRevisionNotes("");
-      refetchApprovals();
-      queryClient.invalidateQueries();
-    } catch (err: any) {
-      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to request revision."), variant: "destructive" });
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleApproveMr = async (id: number) => {
-    setActionLoading(true);
-    try {
-      const res = await fetch(`/api/material-requests/${id}/approve`, { method: "POST", credentials: "include" });
-      await parseJsonResponseSafely(res);
-      toast({ title: "Material Request Approved", description: "Forwarded to procurement for purchase order / transfer." });
-      refetchApprovals();
-      queryClient.invalidateQueries();
-    } catch (err: any) {
-      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to approve indent."), variant: "destructive" });
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleRejectMr = async (id: number) => {
-    const reason = window.prompt("Enter reason for rejecting this material indent:", "Specifications or stock levels need review.");
-    if (reason === null) return;
-    setActionLoading(true);
-    try {
-      const res = await fetch(`/api/material-requests/${id}/reject`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ reason: reason.trim() || "Rejected by Project Manager" }),
-      });
-      await parseJsonResponseSafely(res);
-      toast({ title: "Material Request Rejected" });
-      refetchApprovals();
-      queryClient.invalidateQueries();
-    } catch (err: any) {
-      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to reject indent."), variant: "destructive" });
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleApproveExpense = async (id: number) => {
-    setActionLoading(true);
-    try {
-      const res = await fetch(`/api/expenses/${id}/approve`, { method: "POST", credentials: "include" });
-      await parseJsonResponseSafely(res);
-      toast({ title: "Expense Approved", description: "Passed to finance for float reimbursement." });
-      refetchApprovals();
-      queryClient.invalidateQueries();
-    } catch (err: any) {
-      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to approve expense."), variant: "destructive" });
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleRejectExpense = async (id: number) => {
-    const rejectionReason = window.prompt("Enter reason for rejecting this site expense claim:", "Missing bill proof or unclear purpose.");
-    if (rejectionReason === null) return;
-    setActionLoading(true);
-    try {
-      const res = await fetch(`/api/expenses/${id}/reject`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ rejectionReason: rejectionReason.trim() || "Rejected by Project Manager" }),
-      });
-      await parseJsonResponseSafely(res);
-      toast({ title: "Expense Claim Rejected", description: "Requester has been notified with your remarks." });
-      refetchApprovals();
-      queryClient.invalidateQueries();
-    } catch (err: any) {
-      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to reject expense."), variant: "destructive" });
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleRaBillAction = async (id: number, action: "approve" | "revision") => {
-    let remarks = "Approved by Project Manager";
-    if (action === "revision") {
-      const entered = window.prompt("Enter measurement revision remarks:", "Please verify quantities with site measurement book.");
-      if (entered === null) return;
-      remarks = entered.trim() || "Revision requested on RA Bill.";
-    }
-    setActionLoading(true);
-    try {
-      const res = await fetch(`/api/ra-bills/${id}/${action === "approve" ? "approve" : "request-revision"}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ remarks }),
-      });
-      await parseJsonResponseSafely(res);
-      toast({
-        title: action === "approve" ? "RA Bill Approved" : "Revision Requested",
-        description: action === "approve" ? "Certified for finance invoicing." : "Returned for measurement verification.",
-      });
-      refetchApprovals();
-      queryClient.invalidateQueries();
-    } catch (err: any) {
-      toast({ title: "Action Failed", description: formatFriendlyErrorMessage(err, "Unable to update RA Bill."), variant: "destructive" });
-    } finally {
-      setActionLoading(false);
-    }
-  };
+  const mappedApprovals = mapApprovalsSummaryToItems(approvals, {
+    projectLabel,
+    formatMoney: INR,
+  }).filter((item) => {
+    if (item.type === "dpr") return dprEnabled;
+    if (item.type === "task_review") return tasksEnabled;
+    if (item.type === "material_request") return procurementEnabled;
+    if (["expense", "ra_bill", "variation_order", "measurement_book"].includes(item.type)) return financeEnabled;
+    return true;
+  });
+  const dprApprovalItems = mappedApprovals.filter((i) => i.type === "dpr");
+  const taskReviewItems = mappedApprovals.filter((i) => i.type === "task_review");
+  const mrApprovalItems = mappedApprovals.filter((i) => i.type === "material_request");
+  const expenseApprovalItems = mappedApprovals.filter((i) => i.type === "expense");
+  const raBillApprovalItems = mappedApprovals.filter((i) => i.type === "ra_bill");
+  const voApprovalItems = mappedApprovals.filter((i) => i.type === "variation_order");
+  const mbApprovalItems = mappedApprovals.filter((i) => i.type === "measurement_book");
 
   const activeProjects = (projects || []).filter((p) => p.status !== "archived" && p.status !== "handover");
-  const totalApprovalsCount = approvals?.totalCount || 0;
+  const totalApprovalsCount = mappedApprovals.length;
 
   return (
     <div className="space-y-6 w-full pb-10">
@@ -345,7 +196,16 @@ export function PMCommandHub() {
                 <TabsTrigger value="dprs" className="gap-1.5 text-xs font-bold">
                   <HardHat className="w-3.5 h-3.5" /> {siteLabel} {dprLabel}
                   <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
-                    {approvals?.dprs?.length || 0}
+                    {dprApprovalItems.length}
+                  </Badge>
+                </TabsTrigger>
+              )}
+
+              {tasksEnabled && (
+                <TabsTrigger value="tasks_review" className="gap-1.5 text-xs font-bold">
+                  <FileCheck className="w-3.5 h-3.5" /> Task Review
+                  <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
+                    {taskReviewItems.length}
                   </Badge>
                 </TabsTrigger>
               )}
@@ -354,7 +214,7 @@ export function PMCommandHub() {
                 <TabsTrigger value="materials" className="gap-1.5 text-xs font-bold">
                   <ShoppingCart className="w-3.5 h-3.5" /> {materialLabel}
                   <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
-                    {approvals?.materialRequests?.length || 0}
+                    {mrApprovalItems.length}
                   </Badge>
                 </TabsTrigger>
               )}
@@ -364,14 +224,28 @@ export function PMCommandHub() {
                   <TabsTrigger value="expenses" className="gap-1.5 text-xs font-bold">
                     <Banknote className="w-3.5 h-3.5" /> {siteLabel} Float Claims
                     <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
-                      {approvals?.expenses?.length || 0}
+                      {expenseApprovalItems.length}
                     </Badge>
                   </TabsTrigger>
 
                   <TabsTrigger value="rabills" className="gap-1.5 text-xs font-bold">
                     <Receipt className="w-3.5 h-3.5" /> Client RA Bills
                     <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
-                      {approvals?.raBills?.length || 0}
+                      {raBillApprovalItems.length}
+                    </Badge>
+                  </TabsTrigger>
+
+                  <TabsTrigger value="variations" className="gap-1.5 text-xs font-bold">
+                    <Layers className="w-3.5 h-3.5" /> Variations
+                    <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
+                      {voApprovalItems.length}
+                    </Badge>
+                  </TabsTrigger>
+
+                  <TabsTrigger value="measurement_books" className="gap-1.5 text-xs font-bold">
+                    <FileCheck className="w-3.5 h-3.5" /> MBs
+                    <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 font-mono">
+                      {mbApprovalItems.length}
                     </Badge>
                   </TabsTrigger>
                 </>
@@ -384,259 +258,38 @@ export function PMCommandHub() {
               )}
             </TabsList>
 
-            {/* TAB 1: Site DPR Approvals */}
-            <TabsContent value="dprs" className="space-y-3 pt-1">
-              {approvals?.dprs && approvals.dprs.length > 0 ? (
-                approvals.dprs.map((dpr: any) => (
-                  <div
-                    key={dpr.id}
-                    className="p-4 rounded-xl border bg-card hover:border-primary/40 transition-colors space-y-3 shadow-2xs"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-2.5">
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h4 className="text-sm font-bold text-foreground">{dpr.title}</h4>
-                          <Badge variant="outline" className="text-[10px] uppercase font-bold text-blue-700 bg-blue-50 border-blue-200">
-                            {dpr.status}
-                          </Badge>
-                        </div>
-                        <p className="text-xs text-muted-foreground mt-0.5">
-                          Submitted by <span className="font-semibold text-foreground">{dpr.submittedBy}</span> • Project: <span className="font-semibold text-foreground">{dpr.projectName}</span>
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setEvidenceDpr(dpr)}
-                          className="h-8 text-xs gap-1 rounded-lg"
-                        >
-                          <Eye className="w-3.5 h-3.5" /> View Evidence
-                        </Button>
-
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            setRevisionDprId(dpr.id);
-                            setRevisionDialogOpen(true);
-                          }}
-                          className="h-8 text-xs gap-1 text-amber-700 border-amber-300 hover:bg-amber-50 rounded-lg"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" /> Request Revision
-                        </Button>
-
-                        <Button
-                          size="sm"
-                          disabled={actionLoading}
-                          onClick={() => handleApproveDpr(dpr.id)}
-                          className="h-8 text-xs gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Approve DPR
-                        </Button>
-                      </div>
-                    </div>
-
-                    {/* DPR Snapshot Metrics */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs bg-muted/30 p-2.5 rounded-lg">
-                      <div>
-                        <span className="text-muted-foreground block text-[10px]">Headcount</span>
-                        <span className="font-bold text-foreground font-mono">
-                          {dpr.meta?.totalLabour || 0} Personnel
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-muted-foreground block text-[10px]">Weather</span>
-                        <span className="font-bold text-foreground">
-                          {dpr.meta?.weather || "Clear"}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-muted-foreground block text-[10px]">Active Equipment</span>
-                        <span className="font-bold text-foreground truncate block">
-                          {dpr.meta?.machinery || "Standard tools"}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-muted-foreground block text-[10px]">Site Proof Photos</span>
-                        <span className="font-bold text-primary font-mono">
-                          {dpr.meta?.photos?.length || 0} Images
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Execution Summary Snippet */}
-                    {dpr.meta?.workExecuted && (
-                      <div className="text-xs bg-card p-2 rounded border text-muted-foreground line-clamp-2">
-                        <strong className="text-foreground">Work Log:</strong> {dpr.meta.workExecuted}
-                      </div>
-                    )}
+            {[
+              { value: "dprs", items: dprApprovalItems, emptyTitle: "All Site DPRs are Reviewed!", emptyDesc: "No pending progress reports requiring endorsement." },
+              { value: "tasks_review", items: taskReviewItems, emptyTitle: "No Tasks Awaiting Review", emptyDesc: "Field tasks submitted for sign-off will appear here." },
+              { value: "materials", items: mrApprovalItems, emptyTitle: "No Pending Material Requests", emptyDesc: "All requisitions are cleared." },
+              { value: "expenses", items: expenseApprovalItems, emptyTitle: "No Pending Expense Claims", emptyDesc: "All site float vouchers are processed." },
+              { value: "rabills", items: raBillApprovalItems, emptyTitle: "No Pending RA Measurement Bills", emptyDesc: "All client bills are processed." },
+              { value: "variations", items: voApprovalItems, emptyTitle: "No Pending Variation Orders", emptyDesc: "All scope changes are reviewed." },
+              { value: "measurement_books", items: mbApprovalItems, emptyTitle: "No Pending Measurement Books", emptyDesc: "All subcontractor MBs are verified." },
+            ].map((tab) => (
+              <TabsContent key={tab.value} value={tab.value} className="pt-1">
+                {tab.items.length > 0 ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {tab.items.map((item) => (
+                      <MobileApprovalCard
+                        key={`${item.type}-${item.id}`}
+                        item={item}
+                        onActionComplete={(pid) => {
+                          refetchApprovals();
+                          void invalidateWorkflowQueries(queryClient, pid ?? item.projectId);
+                        }}
+                      />
+                    ))}
                   </div>
-                ))
-              ) : (
-                <div className="text-center py-8 text-muted-foreground space-y-2 border rounded-xl bg-muted/10">
-                  <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
-                  <p className="text-sm font-semibold">All Site DPRs are Reviewed!</p>
-                  <p className="text-xs">No pending progress reports requiring endorsement.</p>
-                </div>
-              )}
-            </TabsContent>
-
-            {/* TAB 2: Material Requests */}
-            <TabsContent value="materials" className="space-y-3 pt-1">
-              {approvals?.materialRequests && approvals.materialRequests.length > 0 ? (
-                approvals.materialRequests.map((mr: any) => (
-                  <div
-                    key={mr.id}
-                    className="p-3.5 sm:p-4 rounded-xl border bg-card flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-bold text-foreground">{mr.title}</h4>
-                        <Badge variant="outline" className="text-[10px] uppercase font-bold text-amber-700 bg-amber-50 border-amber-200">
-                          {mr.status}
-                        </Badge>
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        Site: <span className="font-semibold text-foreground">{mr.projectName}</span> • Needed By: <span className="font-mono font-bold text-foreground">{mr.requiredDate ? format(new Date(mr.requiredDate), "dd MMM yyyy") : "ASAP"}</span>
-                      </p>
-                      {mr.notes && <p className="text-xs text-muted-foreground italic">"{mr.notes}"</p>}
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={actionLoading}
-                        onClick={() => handleRejectMr(mr.id)}
-                        className="h-8 text-xs text-rose-600 hover:bg-rose-50 border-rose-200"
-                      >
-                        <XCircle className="w-3.5 h-3.5" /> Reject
-                      </Button>
-
-                      <Button
-                        size="sm"
-                        disabled={actionLoading}
-                        onClick={() => handleApproveMr(mr.id)}
-                        className="h-8 text-xs bg-blue-600 hover:bg-blue-700 text-white font-bold"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Approve Indent
-                      </Button>
-                    </div>
+                ) : (
+                  <div className="text-center py-8 text-muted-foreground space-y-1 border rounded-xl bg-muted/10">
+                    <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
+                    <p className="text-sm font-semibold">{tab.emptyTitle}</p>
+                    <p className="text-xs">{tab.emptyDesc}</p>
                   </div>
-                ))
-              ) : (
-                <div className="text-center py-8 text-muted-foreground space-y-1 border rounded-xl bg-muted/10">
-                  <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
-                  <p className="text-sm font-semibold">No Pending Material Requests</p>
-                </div>
-              )}
-            </TabsContent>
-
-            {/* TAB 3: Site Expenses */}
-            <TabsContent value="expenses" className="space-y-3 pt-1">
-              {approvals?.expenses && approvals.expenses.length > 0 ? (
-                approvals.expenses.map((exp: any) => (
-                  <div
-                    key={exp.id}
-                    className="p-3.5 sm:p-4 rounded-xl border bg-card flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-bold text-foreground">{exp.title}</h4>
-                        <span className="text-base font-extrabold font-mono text-primary">
-                          {INR(exp.amount)}
-                        </span>
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        Site: <span className="font-semibold text-foreground">{exp.projectName}</span> • Logged: {format(new Date(exp.date), "dd MMM yyyy")}
-                      </p>
-                      {exp.notes && <p className="text-xs text-muted-foreground">"{exp.notes}"</p>}
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={actionLoading}
-                        onClick={() => handleRejectExpense(exp.id)}
-                        className="h-8 text-xs text-rose-600 hover:bg-rose-50 border-rose-200"
-                      >
-                        <XCircle className="w-3.5 h-3.5 mr-1" /> Reject
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={actionLoading}
-                        onClick={() => handleApproveExpense(exp.id)}
-                        className="h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve Voucher
-                      </Button>
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <div className="text-center py-8 text-muted-foreground space-y-1 border rounded-xl bg-muted/10">
-                  <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
-                  <p className="text-sm font-semibold">No Pending Expense Claims</p>
-                </div>
-              )}
-            </TabsContent>
-
-            {/* TAB 4: Client RA Bills */}
-            <TabsContent value="rabills" className="space-y-3 pt-1">
-              {approvals?.raBills && approvals.raBills.length > 0 ? (
-                approvals.raBills.map((ra: any) => (
-                  <div
-                    key={ra.id}
-                    className="p-3.5 sm:p-4 rounded-xl border bg-card flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-bold text-foreground">{ra.title}</h4>
-                        <Badge variant="outline" className="text-[10px] uppercase font-bold text-primary">
-                          {ra.status}
-                        </Badge>
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        Project: <span className="font-semibold text-foreground">{ra.projectName}</span> • Bill Value: <span className="font-mono font-bold text-foreground">{INR(ra.amount)}</span>
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={actionLoading}
-                        onClick={() => handleRaBillAction(ra.id, "revision")}
-                        className="h-8 text-xs text-amber-700 border-amber-300 hover:bg-amber-50"
-                      >
-                        Revision
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={actionLoading}
-                        onClick={() => handleRaBillAction(ra.id, "approve")}
-                        className="h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve
-                      </Button>
-                      <Link href={`/projects/${ra.projectId}?tab=rabills`}>
-                        <Button size="sm" variant="outline" className="h-8 text-xs gap-1">
-                          Project Hub <ChevronRight className="w-3.5 h-3.5" />
-                        </Button>
-                      </Link>
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <div className="text-center py-8 text-muted-foreground space-y-1 border rounded-xl bg-muted/10">
-                  <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
-                  <p className="text-sm font-semibold">No Pending RA Measurement Bills</p>
-                </div>
-              )}
-            </TabsContent>
+                )}
+              </TabsContent>
+            ))}
 
             {/* TAB 5: Cross-Project Site DPR Register */}
             <TabsContent value="dpr_history" className="pt-1">
@@ -834,135 +487,6 @@ export function PMCommandHub() {
           ))}
         </div>
       </div>
-
-      {/* ── Revision Request Dialog ── */}
-      <Dialog open={revisionDialogOpen} onOpenChange={setRevisionDialogOpen}>
-        <DialogContent className="max-w-md sm:rounded-2xl">
-          <DialogHeader>
-            <DialogTitle className="text-base font-bold">Request DPR Revision</DialogTitle>
-            <DialogDescription className="text-xs">
-              Provide constructive feedback for the site engineer to correct or resubmit
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-2 py-2">
-            <Textarea
-              rows={4}
-              placeholder="e.g. Please attach photo evidence for tiling progress and specify number of tile masons on site..."
-              value={revisionNotes}
-              onChange={(e) => setRevisionNotes(e.target.value)}
-              className="text-xs"
-            />
-          </div>
-
-          <DialogFooter className="flex gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setRevisionDialogOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={actionLoading}
-              onClick={handleRequestRevisionDpr}
-              className="bg-amber-600 hover:bg-amber-700 text-white font-bold"
-            >
-              {actionLoading ? "Submitting..." : "Send Revision Note"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* ── Evidence Inspection Modal ── */}
-      {evidenceDpr && (
-        <Dialog open={!!evidenceDpr} onOpenChange={() => setEvidenceDpr(null)}>
-          <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto sm:rounded-2xl">
-            <DialogHeader>
-              <DialogTitle className="text-base font-bold">
-                {evidenceDpr.title}
-              </DialogTitle>
-              <DialogDescription className="text-xs">
-                Submitted by {evidenceDpr.submittedBy} • {evidenceDpr.projectName}
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="space-y-4 py-2 text-xs">
-              <div className="p-3 rounded-xl bg-muted/40 border space-y-1.5">
-                <span className="font-bold uppercase text-[10px] text-muted-foreground block">
-                  Workforce & Site Metrics
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <span className="text-muted-foreground">Total Workforce:</span>{" "}
-                    <strong className="font-mono">{evidenceDpr.meta?.totalLabour || 0} Workers</strong>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Weather:</span>{" "}
-                    <strong>{evidenceDpr.meta?.weather || "Clear"}</strong>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Supervisor:</span>{" "}
-                    <strong>{evidenceDpr.meta?.supervisor || "Site Engineer"}</strong>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Equipment:</span>{" "}
-                    <strong>{evidenceDpr.meta?.machinery || "Standard"}</strong>
-                  </div>
-                </div>
-              </div>
-
-              {evidenceDpr.meta?.workExecuted && (
-                <div className="space-y-1">
-                  <span className="font-bold text-foreground">Detailed Execution Log</span>
-                  <div className="p-3 rounded-xl border bg-card whitespace-pre-line leading-relaxed text-slate-700 dark:text-slate-200">
-                    {evidenceDpr.meta.workExecuted}
-                  </div>
-                </div>
-              )}
-
-              {/* Photos Gallery */}
-              {evidenceDpr.meta?.photos && evidenceDpr.meta.photos.length > 0 && (
-                <div className="space-y-1.5">
-                  <span className="font-bold text-foreground">
-                    Site Verification Photos ({evidenceDpr.meta.photos.length})
-                  </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    {evidenceDpr.meta.photos.map((p: any, idx: number) => (
-                      <div key={idx} className="rounded-xl overflow-hidden border aspect-video bg-black/10">
-                        <ResolvedImage src={p.url} alt={p.caption} className="w-full h-full object-cover" />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <DialogFooter className="flex gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setEvidenceDpr(null)}
-              >
-                Close
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => {
-                  handleApproveDpr(evidenceDpr.id);
-                  setEvidenceDpr(null);
-                }}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-              >
-                Endorse & Approve DPR
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
 
       <PortfolioFinancialComparisonCard
         comparisons={(summary as any)?.financials?.projectComparisons || []}

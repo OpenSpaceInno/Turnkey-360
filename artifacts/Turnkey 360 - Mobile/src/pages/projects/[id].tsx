@@ -1,9 +1,15 @@
 import { useState, useEffect, useRef } from "react";
-import { useParams, Link, useLocation } from "wouter";
+import { useParams, useSearch, Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { downloadAuthenticated, parseJsonResponseSafely, formatFriendlyErrorMessage } from "@/lib/authFetch";
 import { OperationalStatusReviewCard, ProjectFinancialComparisonPanel } from "@/components/projects/ProjectReviewPanels";
 import { MySiteExpenseRequestsCard } from "@/components/field/MySiteExpenseRequestsCard";
+import { ExpenseWorkflowPanel } from "@/components/field/ExpenseWorkflowPanel";
+import {
+  MobileApprovalDetailDialog,
+  MobileApprovalItem,
+} from "@/components/mobile/MobileApprovalDetailDialog";
+import { invalidateWorkflowQueries } from "@/lib/queryInvalidation";
 import { uploadFileToServer } from "@/lib/uploadFile";
 import {
   ProjectLeadershipFields,
@@ -35,6 +41,8 @@ import {
   useListCommunications,
   useCreateCommunication,
   getListCommunicationsQueryKey,
+  useListExpenses,
+  getListExpensesQueryKey,
 } from "@workspace/api-client-react";
 import { formatMoney, getCurrencySymbol } from "@/lib/currency";
 import { canViewCommercials, getAllowedProjectTabsForRole } from "@/lib/role-navigation";
@@ -364,7 +372,7 @@ function CreateTaskDialog({ projectId, onSuccess }: { projectId: number; onSucce
                 <SelectContent>
                   <SelectItem value="todo">To Do</SelectItem>
                   <SelectItem value="in_progress">In Progress</SelectItem>
-                  <SelectItem value="in_review">In Review</SelectItem>
+                  <SelectItem value="review">Ready for Review</SelectItem>
                   <SelectItem value="completed">Completed</SelectItem>
                 </SelectContent>
               </Select>
@@ -442,7 +450,7 @@ function EditTaskDialog({ task, projectId, onSuccess }: { task: Task; projectId:
         title: task.title,
         description: task.description ?? "",
         priority: task.priority as string,
-        status: task.status as string,
+        status: task.status === "in_review" ? "review" : (task.status as string),
         progress: String(task.progress ?? 0),
         assignedToId: task.assignedToId ? String(task.assignedToId) : "none",
         startDate: task.startDate ?? "",
@@ -482,7 +490,7 @@ function EditTaskDialog({ task, projectId, onSuccess }: { task: Task; projectId:
   const handleDelete = async () => {
     try {
       await del.mutateAsync({ id: task.id });
-      await qc.invalidateQueries({ queryKey: getListTasksQueryKey({ projectId }) });
+      await invalidateWorkflowQueries(qc, projectId);
       toast({ title: "Task deleted", variant: "destructive" });
       setOpen(false);
     } catch (err: any) {
@@ -535,7 +543,7 @@ function EditTaskDialog({ task, projectId, onSuccess }: { task: Task; projectId:
                 <SelectContent>
                   <SelectItem value="todo">To Do</SelectItem>
                   <SelectItem value="in_progress">In Progress</SelectItem>
-                  <SelectItem value="in_review">In Review</SelectItem>
+                  <SelectItem value="review">Ready for Review</SelectItem>
                   <SelectItem value="completed">Completed</SelectItem>
                 </SelectContent>
               </Select>
@@ -1493,6 +1501,7 @@ function AddDprDialog({
 
 export default function ProjectDetail() {
   const { id } = useParams();
+  const searchStr = useSearch();
   const [, setLocation] = useLocation();
   const projectId = parseInt(id || "0", 10);
   const qc = useQueryClient();
@@ -1508,6 +1517,7 @@ export default function ProjectDetail() {
   const clientLabel = terminology.clientLabel || "Client";
   const [revisionDprTarget, setRevisionDprTarget] = useState<any | null>(null);
   const [submittingRevision, setSubmittingRevision] = useState(false);
+  const [detailDprItem, setDetailDprItem] = useState<MobileApprovalItem | null>(null);
 
   const { data: project, isLoading, isError, error: projectError, refetch: refetchProject } = useGetProject(projectId, {
     query: { enabled: !!projectId, queryKey: getGetProjectQueryKey(projectId) },
@@ -1528,6 +1538,7 @@ export default function ProjectDetail() {
   const { data: documents } = useListDocuments({ projectId }, { query: { enabled, queryKey: getListDocumentsQueryKey({ projectId }) } });
   const { data: punchItems } = useListPunchListItems({ projectId }, { query: { enabled, queryKey: getListPunchListItemsQueryKey({ projectId }) } });
   const { data: communications } = useListCommunications({ projectId }, { query: { enabled, queryKey: getListCommunicationsQueryKey({ projectId }) } });
+  const { data: expensesRaw, isLoading: loadingExpenses } = useListExpenses({ projectId }, { query: { enabled: enabled && canSeeBudget, queryKey: getListExpensesQueryKey({ projectId }) } });
 
   const updateProject = useUpdateProject();
   const createPunch = useCreatePunchListItem();
@@ -1554,14 +1565,24 @@ export default function ProjectDetail() {
     }
   };
 
+  useEffect(() => {
+    const param = new URLSearchParams(searchStr).get("tab");
+    if (param && ["overview", "tasks", "gantt-cpm", "dpr", "punchlist", "quality", "labour", "equipment", "intelligence", "bim-viewer", "client-portal", "commercial-billing", "budget", "rabills", "variations", "stakeholders", "documents"].includes(param)) {
+      setActiveTab(param);
+    }
+  }, [searchStr, projectId]);
+
   const projectTasks = tasks?.filter(t => t.projectId === projectId) || [];
   const projectBudget = budgetItems?.filter(b => b.projectId === projectId) || [];
   const projectRaBills = raBills?.filter(r => r.projectId === projectId) || [];
+  const projectExpenses = (Array.isArray(expensesRaw) ? expensesRaw : []).filter((e: any) => Number(e.projectId) === projectId);
   const projectStakeholders = stakeholders?.filter(s => s.projectId === projectId) || [];
   const projectDocs = documents?.filter(d => d.projectId === projectId) || [];
   const projectPunch = punchItems?.filter(p => p.projectId === projectId) || [];
   const projectDprs = (communications ?? []).filter(
-    (c) => c.projectId === projectId && c.subject.startsWith("DPR")
+    (c) =>
+      c.projectId === projectId &&
+      (String((c as any).communicationType || "").toLowerCase() === "dpr" || c.subject.startsWith("DPR"))
   );
   const openPunch = projectPunch.filter(p => p.status === "open" || p.status === "in_progress").length;
   const resolvedPunch = projectPunch.filter(p => p.status === "resolved" || p.status === "closed").length;
@@ -1765,11 +1786,7 @@ export default function ProjectDetail() {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || `Failed to mark bill as ${status}`);
       }
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: getListRaBillsQueryKey({ projectId }) }),
-        qc.invalidateQueries({ queryKey: ["/api/ra-bills"] }),
-        qc.invalidateQueries({ queryKey: ["approvals_summary"] }),
-      ]);
+      await invalidateWorkflowQueries(qc, projectId);
       toast({ title: `RA Bill updated (${action.replace("-", " ")})` });
     } catch (err: any) {
       toast({ title: "RA Bill action failed", description: err.message, variant: "destructive" });
@@ -1786,10 +1803,7 @@ export default function ProjectDetail() {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || "Failed to delete RA bill");
       }
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: getListRaBillsQueryKey({ projectId }) }),
-        qc.invalidateQueries({ queryKey: ["/api/ra-bills"] }),
-      ]);
+      await invalidateWorkflowQueries(qc, projectId);
       toast({ title: "RA Bill deleted" });
     } catch (err: any) {
       toast({ title: "Delete failed", description: err.message, variant: "destructive" });
@@ -1817,7 +1831,7 @@ export default function ProjectDetail() {
         id: parseInt(selectedTemplateId),
         data: { projectId, startDate: applyStartDate || null },
       });
-      await qc.invalidateQueries({ queryKey: getListTasksQueryKey({ projectId }) });
+      await invalidateWorkflowQueries(qc, projectId);
       setApplyOpen(false);
       setSelectedTemplateId("");
       toast({ title: "Task template applied" });
@@ -2366,7 +2380,7 @@ export default function ProjectDetail() {
                         </DialogFooter>
                       </DialogContent>
                     </Dialog>
-                    <CreateTaskDialog projectId={projectId} onSuccess={() => qc.invalidateQueries({ queryKey: getListTasksQueryKey({ projectId }) })} />
+                    <CreateTaskDialog projectId={projectId} onSuccess={() => { void invalidateWorkflowQueries(qc, projectId); }} />
                   </div>
                 </div>
 
@@ -2380,10 +2394,15 @@ export default function ProjectDetail() {
                     </Button>
                   </div>
                 ) : (
-                  <div className="grid gap-4 md:grid-cols-3">
-                    {(["todo", "in_progress", "completed"] as const).map(status => {
-                      const statusLabel: Record<string, string> = { todo: "To Do", in_progress: "In Progress", completed: "Completed" };
-                      const st = projectTasks.filter(t => t.status === status || (status === "in_progress" && t.status === "in_review"));
+                  <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+                    {(["todo", "in_progress", "review", "completed"] as const).map(status => {
+                      const statusLabel: Record<string, string> = {
+                        todo: "To Do",
+                        in_progress: "In Progress",
+                        review: "Ready for Review",
+                        completed: "Completed",
+                      };
+                      const st = projectTasks.filter(t => t.status === status || (status === "review" && t.status === "in_review"));
                       return (
                         <div key={status} className="bg-muted/50 p-4 rounded-lg space-y-3">
                           <h3 className="font-semibold text-sm flex items-center justify-between">
@@ -2394,7 +2413,7 @@ export default function ProjectDetail() {
                               key={task.id}
                               task={task}
                               projectId={projectId}
-                              onSuccess={() => qc.invalidateQueries({ queryKey: getListTasksQueryKey({ projectId }) })}
+                              onSuccess={() => { void invalidateWorkflowQueries(qc, projectId); }}
                             />
                           ))}
                           {st.length === 0 && (
@@ -2421,7 +2440,7 @@ export default function ProjectDetail() {
                   </div>
                   <AddDprDialog
                     projectId={projectId}
-                    onSuccess={() => qc.invalidateQueries({ queryKey: getListCommunicationsQueryKey({ projectId }) })}
+                    onSuccess={() => { void invalidateWorkflowQueries(qc, projectId); }}
                   />
                 </div>
 
@@ -2502,12 +2521,7 @@ export default function ProjectDetail() {
                           body: action === "revision" ? JSON.stringify({ notes }) : JSON.stringify({}),
                         });
                         await parseJsonResponseSafely(res);
-                        await Promise.all([
-                          qc.invalidateQueries({ queryKey: getListCommunicationsQueryKey({ projectId }) }),
-                          qc.invalidateQueries({ queryKey: getGetProjectQueryKey(projectId) }),
-                          qc.invalidateQueries({ queryKey: ["approvals_summary"] }),
-                          qc.invalidateQueries({ queryKey: ["dpr_list"] }),
-                        ]);
+                        await invalidateWorkflowQueries(qc, projectId);
                         toast({
                           title: action === "approve" ? "DPR Approved" : "Revision Requested",
                           description: action === "approve"
@@ -2561,6 +2575,32 @@ export default function ProjectDetail() {
                                   {meta.weather}
                                 </Badge>
                               )}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2.5 text-xs gap-1"
+                                onClick={() =>
+                                  setDetailDprItem({
+                                    id: dpr.id,
+                                    type: "dpr",
+                                    title: cleanSubject || dpr.subject,
+                                    referenceNumber: `DPR-${String(dpr.id).padStart(4, "0")}`,
+                                    projectId,
+                                    projectName: typedProject.name,
+                                    requesterOrVendor: `Logged by ${meta?.supervisor || dpr.participants || "Site Engineer"}`,
+                                    amountOrQuantity: `${meta?.totalLabour ?? 0} Workers`,
+                                    status: dprStatus,
+                                    details: meta?.workExecuted || cleanContent || dpr.content || undefined,
+                                    photos: Array.isArray(meta?.photos) ? meta.photos : undefined,
+                                    createdAt: dpr.communicationDate,
+                                    pdfUrl: `/api/reports/dpr/${dpr.id}/pdf`,
+                                    revisionNotes: meta?.revisionNotes || null,
+                                    rawMeta: meta,
+                                  })
+                                }
+                              >
+                                <Eye className="w-3 h-3" /> Full Details
+                              </Button>
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -2894,6 +2934,14 @@ export default function ProjectDetail() {
                         )}
                       </table>
                     </div>
+                    <div className="space-y-2 pt-2">
+                      <h3 className="text-sm font-bold text-foreground">Project Site Expense Requests &amp; Vouchers</h3>
+                      <ExpenseWorkflowPanel
+                        expenses={projectExpenses}
+                        isLoading={loadingExpenses}
+                        compact
+                      />
+                    </div>
                   </TabsContent>
 
                   {/* ── RA Bills ── */}
@@ -3175,6 +3223,18 @@ export default function ProjectDetail() {
         </div>
       </div>
 
+      <MobileApprovalDetailDialog
+        item={detailDprItem}
+        open={Boolean(detailDprItem)}
+        onOpenChange={(open) => {
+          if (!open) setDetailDprItem(null);
+        }}
+        canAct={["admin", "super_admin", "project_manager"].includes(role)}
+        onActionComplete={() => {
+          void refetchProject();
+        }}
+      />
+
       <PromptInputDialog
         open={Boolean(revisionDprTarget)}
         onOpenChange={(open) => {
@@ -3198,12 +3258,7 @@ export default function ProjectDetail() {
               body: JSON.stringify({ notes: val || "Please verify and resubmit report details." }),
             });
             await parseJsonResponseSafely(res);
-            await Promise.all([
-              qc.invalidateQueries({ queryKey: getListCommunicationsQueryKey({ projectId }) }),
-              qc.invalidateQueries({ queryKey: getGetProjectQueryKey(projectId) }),
-              qc.invalidateQueries({ queryKey: ["approvals_summary"] }),
-              qc.invalidateQueries({ queryKey: ["dpr_list"] }),
-            ]);
+            await invalidateWorkflowQueries(qc, projectId);
             setRevisionDprTarget(null);
             toast({
               title: "Revision Requested",
