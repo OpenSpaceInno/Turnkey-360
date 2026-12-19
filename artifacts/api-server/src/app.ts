@@ -26,59 +26,86 @@ if (isProduction && (allowedOriginsEnv === "*" || explicitOrigins.includes("*"))
   logger.warn("[SECURITY] Wildcard CORS_ORIGIN=* is ignored in production; configure explicit comma-separated origins.");
 }
 
-const corsOptions: CorsOptions = {
-  origin: (origin, callback) => {
-    // Allow server-to-server, curl, native mobile HTTP, or same-origin requests without Origin header
-    if (!origin) return callback(null, true);
+function isSameOriginRequest(origin: string, req: Request): boolean {
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const rawForwardedHost = req.headers["x-forwarded-host"];
+    const forwardedHost = (Array.isArray(rawForwardedHost) ? rawForwardedHost[0] : rawForwardedHost)
+      ?.split(",")[0]
+      ?.trim()
+      .toLowerCase();
+    const hostHeader = (req.headers.host || "").split(",")[0]?.trim().toLowerCase();
+    return Boolean(originHost && (originHost === forwardedHost || originHost === hostHeader));
+  } catch {
+    return false;
+  }
+}
 
-    // Wildcard is allowed only outside production
-    if (!isProduction && explicitOrigins.includes("*")) {
-      return callback(null, true);
-    }
+const corsOptionsDelegate = (req: Request, callback: (err: Error | null, options?: CorsOptions) => void) => {
+  const origin = req.headers.origin;
+  const baseOptions: CorsOptions = {
+    origin: false,
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "X-Requested-With",
+      "X-User-Id",
+      "Accept",
+      "Origin",
+      "X-Custom-Header",
+      "X-Forwarded-Proto",
+      "Cache-Control",
+      "X-ERP-API-Key",
+    ],
+    exposedHeaders: ["Content-Range", "X-Content-Range"],
+    optionsSuccessStatus: 204,
+    maxAge: 86400, // Cache preflight requests for 24 hours
+  };
 
-    // Check explicit origins configured via CORS_ORIGIN
-    if (!explicitOrigins.includes("*") && explicitOrigins.includes(origin)) {
-      return callback(null, true);
-    }
+  // Allow server-to-server, curl, native mobile HTTP, or requests without Origin header
+  if (!origin) {
+    return callback(null, { ...baseOptions, origin: true });
+  }
 
-    // Always allow Capacitor / Ionic mobile WebView origins
-    if (/^(capacitor|ionic):\/\/localhost(:\d+)?$/.test(origin)) {
-      return callback(null, true);
-    }
+  // Always allow same-origin requests (e.g. SPA behind Nginx reverse proxy calling /api/* on the same host)
+  if (isSameOriginRequest(origin, req)) {
+    return callback(null, { ...baseOptions, origin: true });
+  }
 
-    // Allow localhost / LAN subnets only in non-production
-    if (!isProduction && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin)) {
-      return callback(null, true);
-    }
+  // Wildcard is allowed only outside production
+  if (!isProduction && explicitOrigins.includes("*")) {
+    return callback(null, { ...baseOptions, origin: true });
+  }
 
-    // Allow all in non-production
-    if (!isProduction) {
-      return callback(null, true);
-    }
+  // Check explicit origins configured via CORS_ORIGIN
+  if (!explicitOrigins.includes("*") && explicitOrigins.includes(origin)) {
+    return callback(null, { ...baseOptions, origin: true });
+  }
 
-    return callback(new Error(`Origin ${origin} not allowed by CORS`));
-  },
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-  allowedHeaders: [
-    "Content-Type",
-    "Authorization",
-    "X-Requested-With",
-    "X-User-Id",
-    "Accept",
-    "Origin",
-    "X-Custom-Header",
-    "X-Forwarded-Proto",
-    "Cache-Control",
-    "X-ERP-API-Key",
-  ],
-  exposedHeaders: ["Content-Range", "X-Content-Range"],
-  optionsSuccessStatus: 204,
-  maxAge: 86400, // Cache preflight requests for 24 hours
+  // Always allow Capacitor / Ionic mobile WebView origins
+  if (/^(capacitor|ionic):\/\/localhost(:\d+)?$/.test(origin)) {
+    return callback(null, { ...baseOptions, origin: true });
+  }
+
+  // Allow localhost / LAN subnets only in non-production
+  if (!isProduction && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin)) {
+    return callback(null, { ...baseOptions, origin: true });
+  }
+
+  // Allow all in non-production
+  if (!isProduction) {
+    return callback(null, { ...baseOptions, origin: true });
+  }
+
+  const corsErr = new Error(`Origin ${origin} not allowed by CORS`) as Error & { statusCode?: number };
+  corsErr.statusCode = 403;
+  return callback(corsErr);
 };
 
 // Apply CORS middleware (handles all methods including OPTIONS preflight)
-app.use(cors(corsOptions));
+app.use(cors(corsOptionsDelegate));
 
 // HTTPS & Security headers middleware
 app.use((req: Request, res: Response, next: NextFunction) => {
